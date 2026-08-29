@@ -139,7 +139,63 @@ if (fs.existsSync(sampleFilePath)) {
     console.log(`✅ Uji Simpan Gambar: ${sampleFilename} (${fs.statSync(sampleFilePath).size} bytes)`);
 }
 
-// 8. Uji Multimodal Vision AI dengan Gambar
+// 8. Uji Fallback downloadMedia() (Simulasi Error 'r')
+console.log('\n--- 🛠️ MENGUJI FALLBACK DOWNLOAD MEDIA (ERROR "r") ---');
+import { execSync } from 'child_process';
+// Kita buat skenario pengujian unit secara dinamis dengan meng-impor sebagian engine,
+// atau melakukan simulasi mock object untuk memverifikasi logika kita.
+// Karena downloadMediaWithRetry tidak diekspor, kita akan mengekstrak fungsinya sementara untuk pengujian.
+const enginePath = path.join(__dirname, 'engine.js');
+const engineContent = fs.readFileSync(enginePath, 'utf-8');
+const downloadMediaRegex = /async function downloadMediaWithRetry\(([\s\S]*?)^}/m;
+const match = engineContent.match(downloadMediaRegex);
+
+if (match) {
+    try {
+        const funcStr = match[0];
+        // Evaluasi fungsi secara dinamis
+        const dynamicFuncStr = `
+        return (async function() {
+            ${funcStr}
+            
+            const mockMsgSuccess = {
+                downloadMedia: async () => ({ data: 'fake_base64_data', mimetype: 'image/png' })
+            };
+            
+            const mockMsgError = {
+                downloadMedia: async () => { throw new Error('r'); },
+                _data: {
+                    body: 'fallback_thumbnail_base64',
+                    mimetype: 'image/jpeg',
+                    filename: 'mock_thumb.jpg'
+                },
+                mimetype: 'image/jpeg',
+                filename: 'mock.jpg'
+            };
+            
+            console.log('  Testing sukses...');
+            const res1 = await downloadMediaWithRetry(mockMsgSuccess, 1);
+            if(res1 && res1.data === 'fake_base64_data') console.log('  ✅ Fungsi sukses normal.');
+            
+            console.log('  Testing fallback error "r"...');
+            const res2 = await downloadMediaWithRetry(mockMsgError, 2);
+            if(res2 && res2.data === 'fallback_thumbnail_base64') console.log('  ✅ Fallback berhasil menyelamatkan data base64!');
+            else console.log('  ❌ Fallback gagal.');
+            
+            return true;
+        })();
+        `;
+        const testFunc = new Function(dynamicFuncStr);
+        await testFunc();
+    } catch(e) {
+        console.log(`  ❌ Uji fallback error dinamis gagal dieksekusi: ${e.message}`);
+    }
+} else {
+    console.log('  ⚠️ Tidak dapat mengekstrak fungsi downloadMediaWithRetry untuk unit test dinamis.');
+}
+
+
+// 9. Uji Multimodal Vision AI dengan Gambar
 if (workingModel) {
     console.log('\n--- 👁️ MENGUJI ANALISIS GAMBAR (GEMINI MULTIMODAL VISION) ---');
     try {

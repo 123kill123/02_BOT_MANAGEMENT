@@ -468,10 +468,31 @@ async function downloadMediaWithRetry(msg, maxRetries = 4) {
             
             if (attempt === maxRetries) {
                 console.error(`❌ [UNDUH MEDIA HD] Gagal mengunduh media setelah ${maxRetries} percobaan. Error final: ${errorMsg}`);
+                
+                // Fallback cerdas: Jika gagal mengunduh, coba gunakan inline thumbnail / body (sering kali tersimpan di msg._data.body)
+                if (msg._data && msg._data.body) {
+                    console.log(`🔄 [UNDUH MEDIA HD] Mencoba fallback ke inline body/thumbnail msg._data.body...`);
+                    return {
+                        data: msg._data.body,
+                        mimetype: msg._data.mimetype || msg.mimetype || 'image/jpeg',
+                        filename: msg._data.filename || msg.filename || 'fallback_media.jpg'
+                    };
+                }
                 return null;
             }
         }
     }
+    
+    // Jika iterasi selesai tapi belum return (misalnya selalu mendapatkan downloaded kosong tanpa melempar error)
+    if (msg && msg._data && msg._data.body) {
+        console.log(`🔄 [UNDUH MEDIA HD] Mencoba fallback ke inline body/thumbnail msg._data.body...`);
+        return {
+            data: msg._data.body,
+            mimetype: msg._data.mimetype || msg.mimetype || 'image/jpeg',
+            filename: msg._data.filename || msg.filename || 'fallback_media.jpg'
+        };
+    }
+    
     return null;
 }
 
