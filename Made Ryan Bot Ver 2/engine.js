@@ -681,7 +681,7 @@ async function handleAdminApprovalCommand(msg, userMessage, from) {
 }
 
 // ─── 10. Handler Utama Pesan Masuk (Multimodal & Anti-Looping) ────────────────
-async function handleIncomingMessage(msg) {
+async function handleIncomingMessage(msg, allowFromMe = false) {
     try {
         if (!msg) return;
 
@@ -698,8 +698,8 @@ async function handleIncomingMessage(msg) {
         // Jangan pernah memproses status broadcast
         if (msg.from === 'status@broadcast' || msg.broadcast) return;
 
-        // Anti-Looping Ketat: Bot TIDAK boleh merespon pesannya sendiri
-        if (msg.fromMe) return;
+        // Anti-Looping Ketat: Bot TIDAK boleh merespon pesannya sendiri kecuali diizinkan (self-test)
+        if (msg.fromMe && !allowFromMe) return;
 
         const from = msg.from;
         const isGroup = from.endsWith('@g.us');
@@ -814,7 +814,7 @@ async function handleIncomingMessage(msg) {
 
         // ── B. Penanganan Pesan Grup (HANYA MERESPON JIKA BOT SECARA SPESIFIK DI-TAG ATAU DI-QUOTE) ──
         if (isGroup) {
-            const mentions = msg.mentionedIds || [];
+            const mentions = msg.mentionedIds || msg._data?.mentionedJidList || [];
             const lowerMsg = userMessage.toLowerCase();
 
             // Ambil ID bot sendiri untuk verifikasi tag yang akurat
@@ -840,8 +840,11 @@ async function handleIncomingMessage(msg) {
             const currentConfig = getConfig();
             const botKeyword = (currentConfig.bot_name || 'arch draft').toLowerCase();
             const isBotMentionedByKeyword = lowerMsg.includes('@bot') ||
+                                           lowerMsg.includes('@arch drafter service') ||
+                                           lowerMsg.includes('@arch drafter') ||
                                            lowerMsg.includes('@arch draft') ||
                                            lowerMsg.includes('@arch') ||
+                                           lowerMsg.includes('@drafter') ||
                                            lowerMsg.includes('@draft') ||
                                            lowerMsg.includes('@ai') ||
                                            lowerMsg.includes('@management') ||
@@ -912,8 +915,12 @@ async function handleIncomingMessage(msg) {
 
             // Bersihkan semua tag bot agar prompt AI bersih
             let cleanQuestion = userMessage.replace(/@\d+/g, '')
+                                         .replace(new RegExp(`@${botKeyword}`, 'gi'), '')
+                                         .replace(/@arch drafter service/gi, '')
+                                         .replace(/@arch drafter/gi, '')
                                          .replace(/@arch draft/gi, '')
                                          .replace(/@arch/gi, '')
+                                         .replace(/@drafter/gi, '')
                                          .replace(/@draft/gi, '')
                                          .replace(/@bot/gi, '')
                                          .replace(/@ai/gi, '')
@@ -1015,19 +1022,48 @@ ${draftReply}
 }
 
 // ─── 11. Event Listener WhatsApp ──────────────────────────────────────────────
-// HANYA gunakan event 'message' untuk menangani pesan masuk dari pengguna lain.
-// JANGAN tautkan handleIncomingMessage ke 'message_create' agar tidak terjadi looping token ke akun bot sendiri.
-client.on('message', handleIncomingMessage);
+// 1. Listener untuk pesan masuk dari orang lain
+client.on('message', async (msg) => {
+    await handleIncomingMessage(msg, false);
+});
 
-// Listener khusus jika Admin mengetikkan 'Y' atau 'N' langsung dari akun bot sendiri (Self-Chat)
+// 2. Listener untuk pesan yang dibuat dari akun bot sendiri (Self-Chat Approval & Self-Tag di Grup)
 client.on('message_create', async (msg) => {
-    if (msg.fromMe && !msg.from.endsWith('@g.us')) {
+    if (!msg || !msg.fromMe) return;
+
+    const msgId = msg.id?._serialized;
+    if (msgId && botSentMessageIds.has(msgId)) return;
+
+    // A. Jika Admin mengetikkan Y / N di DM (Self-Chat Approval)
+    if (!msg.from.endsWith('@g.us')) {
         const text = (msg.body || '').trim().toUpperCase();
         if (text === 'Y' || text === 'N' || text === 'YA' || text === 'NO' || text === 'TIDAK' || text.startsWith('Y ') || text.startsWith('N ')) {
-            const msgId = msg.id?._serialized;
             if (msgId && processedMessageIds.has(msgId)) return;
             if (msgId) markMessageProcessed(msgId);
             await handleAdminApprovalCommand(msg, msg.body, msg.to || msg.from);
+        }
+        return;
+    }
+
+    // B. Jika Admin mengetes / me-mention bot di dalam GRUP dari akun sendiri
+    if (msg.from.endsWith('@g.us')) {
+        const lowerMsg = (msg.body || '').toLowerCase();
+        const currentConfig = getConfig();
+        const botKeyword = (currentConfig.bot_name || 'arch draft').toLowerCase();
+        const isSelfTag = lowerMsg.includes('@arch') || 
+                          lowerMsg.includes('@draft') || 
+                          lowerMsg.includes('@drafter') || 
+                          lowerMsg.includes('@bot') || 
+                          lowerMsg.includes('@ai') || 
+                          lowerMsg.includes('@management') ||
+                          lowerMsg.includes('@studio') ||
+                          lowerMsg.includes('@konstruksi') ||
+                          lowerMsg.includes(`@${botKeyword}`) ||
+                          (msg.mentionedIds && msg.mentionedIds.length > 0);
+
+        if (isSelfTag) {
+            if (msgId && processedMessageIds.has(msgId)) return;
+            await handleIncomingMessage(msg, true);
         }
     }
 });
