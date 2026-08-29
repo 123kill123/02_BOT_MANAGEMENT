@@ -130,6 +130,51 @@ function getDepartmentContext() {
     return context;
 }
 
+// ─── 4.1. Manajemen & Pencatatan Otomatis Database Kontak (.md) ────────────────
+function recordContactInteraction(senderName, senderNumber, originType, topicSnippet) {
+    try {
+        const contactDbPath = path.join(profileDir, 'data_proyek', 'database_kontak.md');
+        if (!fs.existsSync(contactDbPath)) {
+            const initialHeader = `# DATABASE KONTAK & RIWAYAT INTERAKSI WHATSAPP\n\nDokumen ini mencatat seluruh kontak yang pernah berinteraksi dengan Bot WhatsApp (Made Ryan Ecosystem). Bot membaca dokumen ini untuk mengenali identitas pengguna berdasarkan nama atau nomor telepon.\n\n| Nama / Notify Name | Nomor WhatsApp | Interaksi Pertama | Interaksi Terakhir | Tipe | Topik / Riwayat Interaksi |\n|---|---|---|---|---|---|\n`;
+            fs.writeFileSync(contactDbPath, initialHeader, 'utf-8');
+        }
+
+        const nowStr = new Date().toISOString().replace(/T/, ' ').slice(0, 19);
+        let content = fs.readFileSync(contactDbPath, 'utf-8');
+        const cleanNumber = (senderNumber || '').replace(/[@.c_uslid]/g, '').trim();
+        const cleanName = (senderName || cleanNumber || 'Pengguna').replace(/\|/g, '-').trim();
+        const cleanTopic = (topicSnippet || 'Percakapan umum').replace(/[\r\n|]/g, ' ').slice(0, 60).trim();
+
+        const lines = content.split('\n');
+        let foundIndex = -1;
+
+        for (let i = 0; i < lines.length; i++) {
+            if (cleanNumber && (lines[i].includes(`| ${cleanNumber} `) || (cleanNumber.length > 6 && lines[i].includes(cleanNumber)))) {
+                foundIndex = i;
+                break;
+            }
+        }
+
+        if (foundIndex !== -1) {
+            const parts = lines[foundIndex].split('|').map(p => p.trim());
+            if (parts.length >= 7) {
+                const existingName = (cleanName && cleanName !== cleanNumber) ? cleanName : parts[1];
+                const firstSeen = parts[3];
+                const existingTopics = parts[6] || '';
+                const updatedTopics = existingTopics.includes(cleanTopic) ? existingTopics : `${existingTopics}; ${cleanTopic}`.slice(0, 120);
+                lines[foundIndex] = `| ${existingName} | ${cleanNumber} | ${firstSeen} | ${nowStr} | ${originType} | ${updatedTopics} |`;
+            }
+        } else {
+            lines.push(`| ${cleanName} | ${cleanNumber} | ${nowStr} | ${nowStr} | ${originType} | ${cleanTopic} |`);
+        }
+
+        fs.writeFileSync(contactDbPath, lines.join('\n'), 'utf-8');
+        console.log(`📇 [KONTAK TERCATAT: ${cleanName}] (${cleanNumber}) - ${originType}`);
+    } catch (err) {
+        console.warn('⚠️ Gagal memperbarui database kontak:', err.message);
+    }
+}
+
 // ─── 5. Gemini AI Multimodal Engine (Teks + Gambar + Video + PDF + Voice Note) ──
 const SUPPORTED_GEMINI_MIMES = new Set([
     'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/gif',
@@ -641,6 +686,11 @@ async function handleIncomingMessage(msg) {
             }
 
             console.log(`\n📥 [PERSONAL DM] Pesan dari [${from}]: "${userMessage.substring(0, 100)}..."`);
+            
+            // Catat kontak otomatis ke database_kontak.md
+            const dmSenderName = msg._data?.notifyName || msg.pushname || from.replace('@c.us', '');
+            recordContactInteraction(dmSenderName, from, 'DM', userMessage);
+
             let replyText = await getAIResponse(userMessage, mediaAttachment);
 
             if (savedMediaInfo) {
@@ -781,6 +831,9 @@ async function handleIncomingMessage(msg) {
             }
 
             console.log(`\n👥 [GRUP DITAG: ${groupName}] Pesan dari [${senderName}]: "${cleanQuestion}"`);
+
+            // Catat kontak otomatis ke database_kontak.md
+            recordContactInteraction(senderName, msg.author || msg.from, `Grup (${groupName})`, cleanQuestion);
 
             let draftReply = await getAIResponse(cleanQuestion, mediaAttachment);
             if (savedMediaInfo) {
