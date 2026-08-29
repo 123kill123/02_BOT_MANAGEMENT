@@ -140,29 +140,61 @@ if (fs.existsSync(sampleFilePath)) {
 }
 
 // 8. Uji Fallback downloadMedia() (Simulasi Error 'r')
-console.log('\n--- 🛠️ MENGUJI FALLBACK DOWNLOAD MEDIA (ERROR "r") ---');
-import { execSync } from 'child_process';
+console.log('\n--- 🛠️ MENGUJI FALLBACK DOWNLOAD MEDIA (3-TIER) ---');
 // Kita buat skenario pengujian unit secara dinamis dengan meng-impor sebagian engine,
 // atau melakukan simulasi mock object untuk memverifikasi logika kita.
 // Karena downloadMediaWithRetry tidak diekspor, kita akan mengekstrak fungsinya sementara untuk pengujian.
 const enginePath = path.join(__dirname, 'engine.js');
 const engineContent = fs.readFileSync(enginePath, 'utf-8');
+
+// Match Tier 1 function
+const pupRegex = /async function downloadMediaHDPuppeteer\(([\s\S]*?)^}/m;
+const pupMatch = engineContent.match(pupRegex);
+
+// Match 3-Tier Retry function
 const downloadMediaRegex = /async function downloadMediaWithRetry\(([\s\S]*?)^}/m;
 const match = engineContent.match(downloadMediaRegex);
 
-if (match) {
+
+if (match && pupMatch) {
     try {
+        const pupStr = pupMatch[0];
         const funcStr = match[0];
         // Evaluasi fungsi secara dinamis
         const dynamicFuncStr = `
         return (async function() {
+            ${pupStr}
             ${funcStr}
             
-            const mockMsgSuccess = {
-                downloadMedia: async () => ({ data: 'fake_base64_data', mimetype: 'image/png' })
+            const mockClient = {
+                pupPage: {
+                    evaluate: async (fn, id) => {
+                        if (id === 'tier1_success') {
+                            return { data: 'tier1_pup_data', mimetype: 'image/png', isThumbnail: false };
+                        }
+                        return null;
+                    }
+                }
             };
             
-            const mockMsgError = {
+            // To make client available globally in dynamic function scope as used in downloadMediaWithRetry
+            const client = mockClient; 
+            
+            const mockMsgTier1 = {
+                type: 'image',
+                id: { _serialized: 'tier1_success' },
+                downloadMedia: async () => ({ data: 'fake_base64_data', mimetype: 'image/png' })
+            };
+
+            const mockMsgTier2 = {
+                type: 'image',
+                id: { _serialized: 'tier2_fallback' },
+                downloadMedia: async () => ({ data: 'tier2_data', mimetype: 'image/png' })
+            };
+            
+            const mockMsgTier3Error = {
+                type: 'image',
+                id: { _serialized: 'tier3_fallback' },
                 downloadMedia: async () => { throw new Error('r'); },
                 _data: {
                     body: 'fallback_thumbnail_base64',
@@ -173,14 +205,20 @@ if (match) {
                 filename: 'mock.jpg'
             };
             
-            console.log('  Testing sukses...');
-            const res1 = await downloadMediaWithRetry(mockMsgSuccess, 1);
-            if(res1 && res1.data === 'fake_base64_data') console.log('  ✅ Fungsi sukses normal.');
+            console.log('  Testing Tier 1 (Puppeteer HD)...');
+            const res1 = await downloadMediaWithRetry(mockMsgTier1, 1);
+            if(res1 && res1.data === 'tier1_pup_data' && res1.isThumbnail === false) console.log('  ✅ Tier 1 berhasil.');
+            else console.log('  ❌ Tier 1 gagal.');
             
-            console.log('  Testing fallback error "r"...');
-            const res2 = await downloadMediaWithRetry(mockMsgError, 2);
-            if(res2 && res2.data === 'fallback_thumbnail_base64') console.log('  ✅ Fallback berhasil menyelamatkan data base64!');
-            else console.log('  ❌ Fallback gagal.');
+            console.log('  Testing Tier 2 (Standard msg.downloadMedia)...');
+            const res2 = await downloadMediaWithRetry(mockMsgTier2, 1);
+            if(res2 && res2.data === 'tier2_data' && res2.isThumbnail === false) console.log('  ✅ Tier 2 berhasil.');
+            else console.log('  ❌ Tier 2 gagal.');
+
+            console.log('  Testing Tier 3 (Fallback thumbnail)...');
+            const res3 = await downloadMediaWithRetry(mockMsgTier3Error, 1);
+            if(res3 && res3.data === 'fallback_thumbnail_base64' && res3.isThumbnail === true) console.log('  ✅ Tier 3 berhasil menyelamatkan data base64!');
+            else console.log('  ❌ Tier 3 gagal.');
             
             return true;
         })();
@@ -191,7 +229,7 @@ if (match) {
         console.log(`  ❌ Uji fallback error dinamis gagal dieksekusi: ${e.message}`);
     }
 } else {
-    console.log('  ⚠️ Tidak dapat mengekstrak fungsi downloadMediaWithRetry untuk unit test dinamis.');
+    console.log('  ⚠️ Tidak dapat mengekstrak fungsi downloadMediaWithRetry atau downloadMediaHDPuppeteer untuk unit test dinamis.');
 }
 
 

@@ -447,49 +447,115 @@ function markMessageProcessed(msgId) {
 }
 
 // ─── 8. Penyimpanan Media Otomatis dengan Resolusi Penuh (100% Original Quality) ───
+
+// Tier 1: HD Puppeteer Evaluator
+async function downloadMediaHDPuppeteer(client, msg) {
+    try {
+        if (!client.pupPage || msg.type === 'chat') return null;
+
+        const msgId = msg.id._serialized || msg.id.id || msg.id;
+        
+        return await client.pupPage.evaluate(async (msgId) => {
+            const Store = window.Store || window.WWebJS?.getStore?.();
+            if (!Store) throw new Error('Store tidak ditemukan di window');
+            
+            const MsgCollection = window.WAWebCollections?.Msg || Store.Msg;
+            if (!MsgCollection) throw new Error('WAWebCollections.Msg tidak ditemukan');
+            
+            const msgModel = MsgCollection.get(msgId);
+            if (!msgModel) throw new Error('Model pesan tidak ditemukan');
+            
+            if (msgModel.mediaData && msgModel.mediaData.mediaStage !== 'RESOLVED') {
+                await msgModel.downloadMedia({
+                    downloadEvenIfExpensive: true,
+                    rmrReason: 1
+                });
+            }
+
+            const downloadManager = window.WAWebDownloadManager?.downloadManager || Store.DownloadManager;
+            if (!downloadManager) throw new Error('DownloadManager tidak ditemukan');
+            
+            const decryptedStream = await downloadManager.downloadAndMaybeDecrypt({
+                directPath: msgModel.directPath,
+                encFilehash: msgModel.encFilehash,
+                filehash: msgModel.filehash,
+                mediaKey: msgModel.mediaKey,
+                mediaKeyTimestamp: msgModel.mediaKeyTimestamp,
+                type: msgModel.type,
+                signal: new AbortController().signal
+            });
+
+            // Ensure decryptedStream is a Blob before using FileReader.
+            // In some WWebJS versions it might return an ArrayBuffer.
+            const blob = decryptedStream instanceof Blob ? decryptedStream : new Blob([decryptedStream]);
+            
+            // Read the Blob to Base64
+            const reader = new FileReader();
+            const base64Promise = new Promise((resolve, reject) => {
+                reader.onloadend = () => {
+                    if (reader.result) {
+                        const b64 = reader.result.toString().split(',')[1];
+                        resolve(b64);
+                    } else {
+                        reject(new Error('FileReader result kosong'));
+                    }
+                };
+                reader.onerror = reject;
+            });
+            reader.readAsDataURL(blob);
+            
+            const b64Data = await base64Promise;
+            
+            return {
+                data: b64Data,
+                mimetype: msgModel.mimetype,
+                filename: msgModel.filename || msgModel.title || 'media_hd_pup',
+                filesize: msgModel.size || decryptedStream.size,
+                isThumbnail: false
+            };
+        }, msgId);
+    } catch (e) {
+        console.warn('⚠️ [Tier 1 HD Puppeteer] Gagal mengambil media resolusi tinggi:', e.message);
+        return null;
+    }
+}
+
+// 3-Tier Fallback Strategy
 async function downloadMediaWithRetry(msg, maxRetries = 4) {
+    // Tier 1: HD Puppeteer Evaluator (Direct Store Access)
+    console.log('🔄 [Tier 1] Mencoba Puppeteer HD Evaluator...');
+    const hdResult = await downloadMediaHDPuppeteer(client, msg);
+    if (hdResult && hdResult.data && hdResult.data.length > 0) {
+        console.log('✅ [Tier 1] Berhasil mengunduh media HD via Puppeteer!');
+        return hdResult;
+    }
+
+    // Tier 2: Standard downloadMedia() via whatsapp-web.js
+    console.log('🔄 [Tier 2] Mencoba standard msg.downloadMedia()...');
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
         try {
-            // Beri jeda eksponensial agar WhatsApp Web selesai mendekripsi media blob resolusi tinggi
-            // Menghindari throttle / crash karena meminta file terlalu cepat.
             const delay = Math.pow(2, attempt - 1) * 1500; 
             await new Promise(r => setTimeout(r, delay));
             
             const downloaded = await msg.downloadMedia();
             if (downloaded && downloaded.data && downloaded.data.length > 0) {
+                downloaded.isThumbnail = false; // Asumsikan ini resolusi penuh, walau terkadang gagal (masalah 'r')
+                console.log(`✅ [Tier 2] Berhasil mengunduh pada percobaan ke-${attempt}.`);
                 return downloaded;
-            } else {
-                console.warn(`⚠️ [UNDUH MEDIA HD] Percobaan ${attempt}/${maxRetries} gagal: Objek terunduh kosong atau tidak valid.`);
             }
         } catch (e) {
-            // "r" is a common error thrown by whatsapp-web.js when media is unavailable / expired
-            const errorMsg = e?.message || e;
-            console.warn(`⏳ [UNDUH MEDIA HD] Percobaan ${attempt}/${maxRetries} sinkronisasi gagal... (${errorMsg})`);
-            
-            if (attempt === maxRetries) {
-                console.error(`❌ [UNDUH MEDIA HD] Gagal mengunduh media setelah ${maxRetries} percobaan. Error final: ${errorMsg}`);
-                
-                // Fallback cerdas: Jika gagal mengunduh, coba gunakan inline thumbnail / body (sering kali tersimpan di msg._data.body)
-                if (msg._data && msg._data.body) {
-                    console.log(`🔄 [UNDUH MEDIA HD] Mencoba fallback ke inline body/thumbnail msg._data.body...`);
-                    return {
-                        data: msg._data.body,
-                        mimetype: msg._data.mimetype || msg.mimetype || 'image/jpeg',
-                        filename: msg._data.filename || msg.filename || 'fallback_media.jpg'
-                    };
-                }
-                return null;
-            }
+            console.warn(`⏳ [Tier 2] Percobaan ${attempt}/${maxRetries} gagal... (${e?.message || e})`);
         }
     }
     
-    // Jika iterasi selesai tapi belum return (misalnya selalu mendapatkan downloaded kosong tanpa melempar error)
-    if (msg && msg._data && msg._data.body) {
-        console.log(`🔄 [UNDUH MEDIA HD] Mencoba fallback ke inline body/thumbnail msg._data.body...`);
+    // Tier 3: Micro-thumbnail Fallback
+    console.log(`🔄 [Tier 3] Gagal mengunduh media asli. Menggunakan fallback thumbnail msg._data.body...`);
+    if (msg._data && msg._data.body) {
         return {
             data: msg._data.body,
             mimetype: msg._data.mimetype || msg.mimetype || 'image/jpeg',
-            filename: msg._data.filename || msg.filename || 'fallback_media.jpg'
+            filename: msg._data.filename || msg.filename || 'fallback_thumbnail.jpg',
+            isThumbnail: true
         };
     }
     
@@ -723,6 +789,11 @@ async function handleIncomingMessage(msg) {
                 userMessage = `Pengguna melampirkan berkas (${fileName}, tipe: ${mediaAttachment.mimetype}) dengan catatan: "${userMessage}". Tolong analisa berkas tersebut bersama catatan pengguna secara faktual tanpa halusinasi dan berikan rekomendasi solutif berdasarkan SOP proyek.`;
             }
 
+            if (mediaAttachment && mediaAttachment.isThumbnail) {
+                const thumbNote = `[SISTEM BOT] PENTING: Berkas yang dilampirkan hanya berhasil diunduh sebagai micro-thumbnail (resolusi sangat rendah dan buram). JANGAN menganalisa hal-hal detail atau teks teknis karena pasti tidak terbaca. Sampaikan kepada pengguna bahwa gambar yang diterima buram/resolusi rendah, dan sarankan mereka mengirim ulang sebagai "Dokumen" (file PDF/DWG asli) atau foto close-up.`;
+                userMessage = `${userMessage}\n\n${thumbNote}`;
+            }
+
             console.log(`\n📥 [PERSONAL DM] Pesan dari [${from}]: "${userMessage.substring(0, 100)}..."`);
             
             // Catat kontak otomatis ke database_kontak.md
@@ -874,6 +945,11 @@ async function handleIncomingMessage(msg) {
             } else if (cleanQuestion && mediaAttachment) {
                 const fileName = mediaAttachment.filename || 'berkas';
                 cleanQuestion = `Pengguna melampirkan berkas (${fileName}, tipe: ${mediaAttachment.mimetype}) dengan catatan: "${cleanQuestion}". Tolong analisa berkas tersebut bersama catatan pengguna secara faktual tanpa halusinasi dan berikan rekomendasi solutif berdasarkan SOP proyek.`;
+            }
+
+            if (mediaAttachment && mediaAttachment.isThumbnail) {
+                const thumbNote = `[SISTEM BOT] PENTING: Berkas yang dilampirkan hanya berhasil diunduh sebagai micro-thumbnail (resolusi sangat rendah dan buram). JANGAN menganalisa hal-hal detail atau teks teknis karena pasti tidak terbaca. Sampaikan kepada pengguna bahwa gambar yang diterima buram/resolusi rendah, dan sarankan mereka mengirim ulang sebagai "Dokumen" (file PDF/DWG asli) atau foto close-up.`;
+                cleanQuestion = `${cleanQuestion}\n\n${thumbNote}`;
             }
 
             console.log(`\n👥 [GRUP DITAG: ${groupName}] Pesan dari [${senderName}]: "${cleanQuestion}"`);
