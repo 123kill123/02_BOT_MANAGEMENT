@@ -818,7 +818,25 @@ async function handleIncomingMessage(msg, allowFromMe = false) {
 
         // ── B. Penanganan Pesan Grup (HANYA MERESPON JIKA BOT SECARA SPESIFIK DI-TAG ATAU DI-QUOTE) ──
         if (isGroup) {
-            const mentions = msg.mentionedIds || msg._data?.mentionedJidList || [];
+            let groupName = 'Grup WhatsApp';
+            try {
+                const chat = await msg.getChat();
+                if (chat?.name) groupName = chat.name;
+            } catch {}
+
+            let senderName = 'Anggota Grup';
+            try {
+                if (msg._data?.notifyName) senderName = msg._data.notifyName;
+                else if (msg.author) senderName = msg.author.replace('@c.us', '').replace('@lid', '');
+                else if (msg.from) senderName = msg.from.replace('@c.us', '').replace('@lid', '');
+            } catch {}
+
+            console.log(`\n👥 [PESAN GRUP MASUK: ${groupName}] dari [${senderName}]: "${userMessage || '(Media)'}"`);
+
+            const mentions = [
+                ...(msg.mentionedIds || []),
+                ...(msg._data?.mentionedJidList || [])
+            ];
             const lowerMsg = userMessage.toLowerCase();
 
             // Ambil ID bot sendiri untuk verifikasi tag yang akurat
@@ -830,7 +848,7 @@ async function handleIncomingMessage(msg, allowFromMe = false) {
             if (msg.hasQuotedMsg) {
                 try {
                     const quoted = await msg.getQuotedMessage();
-                    if (quoted && quoted.fromMe) {
+                    if (quoted && (quoted.fromMe || quoted.author === botWid || (botNumber && quoted.author?.includes(botNumber)))) {
                         isReplyingToBot = true;
                     }
                 } catch {}
@@ -856,24 +874,15 @@ async function handleIncomingMessage(msg, allowFromMe = false) {
                                            lowerMsg.includes('@konstruksi') ||
                                            lowerMsg.includes(`@${botKeyword}`);
 
-            const shouldRespondInGroup = isBotMentionedById || isBotMentionedByKeyword || isReplyingToBot;
+            const shouldRespondInGroup = isBotMentionedById || isBotMentionedByKeyword || isReplyingToBot || (mentions.length > 0 && lowerMsg.includes('@'));
 
             // JIKA BOT TIDAK DITAG DI GRUP -> DIAM TOTAL (100% SILENT, Nol Konsumsi Token)
             if (!shouldRespondInGroup) {
+                console.log(`🔇 [GRUP DIABAIKAN] Bot tidak di-tag / di-quote di grup [${groupName}]. (Silent)`);
                 return;
             }
 
-            let groupName = 'Grup WhatsApp';
-            try {
-                const chat = await msg.getChat();
-                if (chat?.name) groupName = chat.name;
-            } catch {}
-
-            let senderName = 'Anggota Grup';
-            try {
-                if (msg._data?.notifyName) senderName = msg._data.notifyName;
-                else if (msg.author) senderName = msg.author.replace('@c.us', '');
-            } catch {}
+            console.log(`🎯 [GRUP TERPICU] Bot di-tag di grup [${groupName}]. Memproses balasan...`);
 
             // Unduh media jika ada lampiran, atau ambil dari pesan yang di-quote
             let mediaAttachment = null;
@@ -1054,27 +1063,10 @@ client.on('message_create', async (msg) => {
         return;
     }
 
-    // B. Jika Admin mengetes / me-mention bot di dalam GRUP dari akun sendiri
+    // B. Jika pesan dikirim di dalam GRUP dari akun sendiri (Self-Testing di Grup)
     if (isGroup) {
-        const lowerMsg = (msg.body || '').toLowerCase();
-        const currentConfig = getConfig();
-        const botKeyword = (currentConfig.bot_name || 'arch draft').toLowerCase();
-        const isSelfTag = lowerMsg.includes('@arch') || 
-                          lowerMsg.includes('@draft') || 
-                          lowerMsg.includes('@drafter') || 
-                          lowerMsg.includes('@bot') || 
-                          lowerMsg.includes('@ai') || 
-                          lowerMsg.includes('@management') ||
-                          lowerMsg.includes('@studio') ||
-                          lowerMsg.includes('@konstruksi') ||
-                          lowerMsg.includes(`@${botKeyword}`) ||
-                          (msg.mentionedIds && msg.mentionedIds.length > 0) ||
-                          (msg._data?.mentionedJidList && msg._data.mentionedJidList.length > 0);
-
-        if (isSelfTag) {
-            if (msgId && processedMessageIds.has(msgId)) return;
-            await handleIncomingMessage(msg, true);
-        }
+        if (msgId && processedMessageIds.has(msgId)) return;
+        await handleIncomingMessage(msg, true);
     }
 });
 
