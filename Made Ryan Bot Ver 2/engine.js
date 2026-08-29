@@ -222,10 +222,10 @@ async function callGemini(model, userMessage, contextData, systemPrompt, mediaAt
     if (isMediaAttached) {
         mediaInstruction = `
 --- INSTRUKSI ANALISIS MEDIA (${mediaTypeCategory.toUpperCase()}) ---
-1. STRICT ANTI-HALUSINASI: Analisis HANYA fakta visual atau audio yang BENAR-BENAR TERLIHAT atau TERDENGAR secara jelas pada lampiran. Dilarang mengarang objek, dimensi, teks teknis, nama ruang, atau kondisi yang tidak tampak.
-2. RESOLUSI & KELAYAKAN: Jika gambar/dokumen beresolusi rendah, pecah/buram saat diperbesar, atau tulisan pada denah/gambar kerja tidak terbaca, sampaikan dengan jujur bagian mana yang tidak terbaca dan sarankan pengirim untuk mengirimkan foto detail close-up atau mengirim ulang sebagai "Dokumen" (file PDF/DWG asli) agar tidak terkompresi.
-3. VOICE NOTE / PESAN SUARA: Dengarkan dengan seksama, rangkum inti pesan/pertanyaan yang disampaikan di rekaman suara, lalu berikan jawaban yang relevan dan solutif.
-4. PEMISAHAN DATA: Pisahkan antara apa yang terlihat/terdengar secara langsung pada berkas dengan rekomendasi langkah kerja berdasarkan SOP.
+1. STRICT ANTI-HALUSINASI: Analisis HANYA fakta visual, dokumen, atau audio yang BENAR-BENAR TERLIHAT, TERTULIS, atau TERDENGAR secara jelas pada lampiran. Dilarang mengarang objek, dimensi, teks teknis, nama ruang, pasal kontrak, atau kondisi yang tidak ada pada berkas.
+2. DOKUMEN PDF & GAMBAR KERJA: Ekstraksi teks, tabel, nomor gambar, elevasi, dimensi, dan catatan teknis secara presisi. Jika ada bagian dokumen yang terpotong atau tidak jelas, sampaikan secara objektif.
+3. REKAMAN VIDEO & AUDIO: Amati visual lapangan, objek arsitektur/konstruksi, atau percakapan suara pada rekaman secara cermat, lalu sajikan observasi kronologis dan rekomendasi solutif.
+4. PEMISAHAN DATA: Pisahkan antara apa yang terlihat/terbaca secara langsung pada berkas dengan rekomendasi langkah kerja berdasarkan SOP proyek.
 -----------------------------------------------------\n`;
     }
 
@@ -773,11 +773,13 @@ async function handleIncomingMessage(msg) {
                 const fileName = mediaAttachment.filename || 'berkas';
                 const cleanMime = normalizeMimeType(mediaAttachment.mimetype);
                 if (msg.type === 'ptt' || msg.type === 'audio' || cleanMime.startsWith('audio/')) {
-                    userMessage = 'Tolong dengarkan dan transkrip pesan suara (voice note) ini dengan teliti, lalu berikan analisa dan rekomendasi solutif sesuai SOP proyek.';
+                    userMessage = 'Tolong dengarkan dan transkrip rekaman suara (voice note) ini dengan cermat, lalu berikan analisa dan rekomendasi solutif sesuai SOP proyek.';
+                } else if (msg.type === 'video' || cleanMime.startsWith('video/')) {
+                    userMessage = 'Tolong tonton dan analisa rekaman video teknis / visual proyek ini secara objektif. Rangkum temuan observasi penting, kondisi lapangan/proyek, dan rekomendasi tindak lanjutnya berdasarkan SOP proyek.';
                 } else if (msg.type === 'image' || cleanMime.startsWith('image/')) {
                     userMessage = 'Tolong periksa dan analisa gambar teknis ini secara objektif dalam resolusi penuh. Berikan poin temuan analisa faktual dan rekomendasi tindak lanjutnya berdasarkan SOP proyek.';
-                } else if (cleanMime === 'application/pdf') {
-                    userMessage = `Tolong baca dan analisa dokumen PDF (${fileName}) ini secara menyeluruh. Rangkum poin-poin penting dan rekomendasi tindak lanjutnya sesuai SOP proyek.`;
+                } else if (cleanMime === 'application/pdf' || msg.type === 'document') {
+                    userMessage = `Tolong baca dan analisa dokumen PDF (${fileName}) ini secara menyeluruh. Rangkum poin-poin penting, pasal/spesifikasi teknis, dan rekomendasi tindak lanjutnya sesuai SOP proyek.`;
                 } else {
                     userMessage = `Pengguna melampirkan berkas dokumen proyek (${fileName}). Berikan analisa dan instruksi tindak lanjut sesuai SOP proyek.`;
                 }
@@ -930,10 +932,12 @@ async function handleIncomingMessage(msg) {
                 const cleanMime = normalizeMimeType(mediaAttachment.mimetype);
                 if (msg.type === 'ptt' || msg.type === 'audio' || cleanMime.startsWith('audio/')) {
                     cleanQuestion = 'Tolong dengarkan dan transkrip rekaman suara (voice note) ini dengan cermat, lalu berikan analisa dan rekomendasi solutif sesuai SOP proyek.';
+                } else if (msg.type === 'video' || cleanMime.startsWith('video/')) {
+                    cleanQuestion = 'Tolong tonton dan analisa rekaman video teknis / visual proyek ini secara objektif. Rangkum temuan observasi penting, kondisi lapangan/proyek, dan rekomendasi tindak lanjutnya berdasarkan SOP proyek.';
                 } else if (msg.type === 'image' || cleanMime.startsWith('image/')) {
                     cleanQuestion = 'Tolong periksa dan analisa gambar teknis ini secara objektif dalam resolusi penuh. Berikan poin temuan analisa faktual dan rekomendasi tindak lanjutnya berdasarkan SOP proyek.';
-                } else if (cleanMime === 'application/pdf') {
-                    cleanQuestion = `Tolong baca dan analisa dokumen PDF (${fileName}) ini secara menyeluruh. Rangkum poin-poin penting dan rekomendasi tindak lanjutnya sesuai SOP proyek.`;
+                } else if (cleanMime === 'application/pdf' || msg.type === 'document') {
+                    cleanQuestion = `Tolong baca dan analisa dokumen PDF (${fileName}) ini secara menyeluruh. Rangkum poin-poin penting, pasal/spesifikasi teknis, dan rekomendasi tindak lanjutnya sesuai SOP proyek.`;
                 } else {
                     cleanQuestion = `Pengguna melampirkan berkas dokumen proyek (${fileName}). Berikan analisa dan instruksi tindak lanjut sesuai SOP proyek.`;
                 }
