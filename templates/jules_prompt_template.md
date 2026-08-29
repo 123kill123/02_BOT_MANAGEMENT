@@ -7,6 +7,9 @@
 - Modul/Departemen Terkait: {{TARGET_MODULE}}
 - File Utama: {{TARGET_FILES}}
 
+## 👥 TIM AGEN SPESIALIS YANG TERLIBAT (INVOLVED AGENT PERSONAS)
+{{INVOLVED_AGENTS}}
+
 ## 📐 STANDAR TEKNIS & ATURAN ARSITEKTUR (STRICT CONSTRAINTS)
 1. **ECMAScript Modules (ESM)**: Gunakan sintaks `import`/`export` (Node.js ESM).
 2. **Aturan Format WhatsApp**: DILARANG menggunakan tanda bintang (*) dalam pesan WhatsApp yang dihasilkan bot. Gunakan nomor biasa (1, 2, 3) atau strip (-).
