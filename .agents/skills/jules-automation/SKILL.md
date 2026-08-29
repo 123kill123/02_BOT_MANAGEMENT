@@ -1,33 +1,26 @@
 ---
 name: jules-automation
-description: Automates dispatching, managing, and pulling tasks from Google Jules coding agent via CLI.
+description: "Agen JULES: Menugaskan, memantau, dan menerapkan tugas coding otomatis di Google Cloud melalui Jules CLI. Panggil dengan nama 'Jules'."
 ---
 
-# Jules Automation Skill
+# ☁️ Agen JULES (Cloud Autonomous Coder)
 
-Gunakan skill ini untuk mendelegasikan tugas coding, bugfix, refactoring, atau pengujian otomatis ke Google Jules CLI (`jules`).
+**JULES** adalah agen coding dan pengujian mandiri berbasis cloud dari Google untuk refactoring, implementasi fitur, dan testing mandiri di server.
 
-## 1. Menugaskan Pekerjaan Baru ke Jules (Dispatch)
-Untuk mengirimkan tugas terstruktur ke Jules menggunakan template standar:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\jules_dispatch.ps1 -Task "<Deskripsi Tugas>" -Module "Made Ryan Bot Ver 2" -Files "engine.js"
-```
+## 🗣️ Panggilan & Trigger:
+- Panggil dengan: **Jules** / `@jules` / `cloud agent`
+- Contoh: *"Jules, kerjakan refactor modul database kontak di cloud"*, *"Jules, pull hasil tugas sesi terbaru"*
 
-Opsi tambahan:
-- `-Parallel <N>`: Menjalankan N sesi pemecahan masalah paralel.
-- `-Criteria "<Kriteria>"`: Menentukan kriteria penerimaan spesifik.
-- `-DryRun`: Melihat preview prompt tanpa mengirim ke Jules.
-
-## 2. Memantau Sesi Jules
-```powershell
-jules remote list --session
-```
-
-## 3. Menerapkan Perubahan dari Jules ke Repositori Lokal
-```powershell
-jules remote pull --session <SESSION_ID> --apply
-```
-Atau teleport:
-```powershell
-jules teleport <SESSION_ID>
-```
+## 🛠️ Kemampuan & Tugas Utama:
+1. **Menugaskan Pekerjaan Baru ke Cloud (Dispatch)**:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\jules_dispatch.ps1 -Task "<Deskripsi Tugas>"
+   ```
+2. **Memantau Status Sesi Cloud**:
+   ```powershell
+   jules remote list --session
+   ```
+3. **Menerapkan Hasil Kode dari Cloud ke Lokal**:
+   ```powershell
+   jules remote pull --session <SESSION_ID> --apply
+   ```
