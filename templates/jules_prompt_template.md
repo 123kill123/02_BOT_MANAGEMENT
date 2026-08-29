@@ -16,5 +16,15 @@
 4. **Kerahasiaan Data**: Jaga kerahasiaan data klien dan nominal biaya internal.
 5. **Keamanan & Git**: Jangan pernah memasukkan API Key atau token sesi langsung ke dalam kode. Gunakan variabel lingkungan `.env`.
 
+## 🧪 PROTOKOL PENGUJIAN OTOMATIS (MANDATORY TESTING & VERIFICATION)
+Sebelum menyelesaikan tugas, Anda WAJIB menjalankan pengujian mandiri di terminal:
+1. **Pemeriksaan Sintaks**: Jalankan `node --check "<Folder Modul>/engine.js"` untuk memastikan tidak ada kesalahan parsing / sintaks JavaScript.
+2. **Pengujian Fungsionalitas**: Jalankan test suite `node "<Folder Modul>/test-system.mjs"` (atau buat test case mandiri jika diperlukan) untuk memverifikasi logika berjalan normal.
+3. **Validasi ESM & Dependensi**: Pastikan semua modul `import` teresolusi dengan benar dan tidak ada variabel/fungsi yang `undefined`.
+4. **Laporan Pengujian**: Cantumkan bukti ringkas output pengujian pada summary akhir hasil kerja Anda.
+
 ## ✅ KRITERIA PENYELESAIAN (ACCEPTANCE CRITERIA)
 {{ACCEPTANCE_CRITERIA}}
+- Seluruh pengujian mandiri (syntax check & test script) berhasil lulus tanpa error (Exit Code 0).
+- Tidak ada regresi pada fitur WhatsApp bot dan multimodal AI.
+
