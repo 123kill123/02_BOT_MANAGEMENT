@@ -94,7 +94,8 @@ function getDepartmentPrompt() {
 function getDepartmentContext() {
     let context = '';
     const scanDirs = [
-        path.join(profileDir, 'data_proyek')
+        path.join(profileDir, 'data_proyek'),
+        path.join(profileDir, 'memory')
     ];
 
     const visited = new Set();
@@ -173,6 +174,86 @@ function recordContactInteraction(senderName, senderNumber, originType, topicSni
     } catch (err) {
         console.warn('⚠️ Gagal memperbarui database kontak:', err.message);
     }
+}
+
+// ─── 4.2. Multi-Agent Background Processing: Memory, Growth & Task Tracking ───
+async function runBackgroundAgents(userMessage, botReply, senderName, senderNumber, isGroup) {
+    if (!userMessage || userMessage.length < 5) return;
+
+    // Non-blocking async execution (tidak mengganggu kecepatan balasan WA)
+    setImmediate(async () => {
+        try {
+            console.log(`🧠 [MULTI-AGENT WORKER] Menganalisis percakapan untuk Memory & Growth...`);
+
+            const agentPrompt = `Anda adalah Multi-Agent Background Reflector untuk asisten pribadi WhatsApp Made Ryan.
+Analisis percakapan berikut:
+- Pengirim: ${senderName} (${senderNumber}) [${isGroup ? 'Grup' : 'DM'}]
+- Pesan Pengguna: "${userMessage}"
+- Balasan Bot: "${botReply}"
+
+Tugas Anda adalah mengekstrak hal bernilai untuk disimpan ke memori jangka panjang:
+1. new_memory: Catat preferensi personal, gaya kerja, atau konteks penting tentang Made Ryan atau pengguna jika ada (misal: "Made Ryan lebih suka format A", "Pengguna X adalah koordinator MEP"). Tulis string ringkas atau null jika tidak ada.
+2. new_knowledge: Catat aturan SOP baru, perubahan standar teknis (CAD, Revit, BIM, Layer), atau wawasan proyek baru jika disebutkan di chat. Tulis string ringkas atau null jika tidak ada.
+3. action_item: Jika ada janji, tugas, atau deadline tindak lanjut yang perlu dikerjakan. Tulis objek dengan task, assignee, deadline (atau "Secepatnya"), atau null jika tidak ada.
+
+Output WAJIB dalam format JSON murni persis seperti ini:
+{
+  "new_memory": null,
+  "new_knowledge": null,
+  "action_item": null
+}`;
+
+            const res = await ai.models.generateContent({
+                model: FALLBACK_MODEL,
+                contents: [{ role: 'user', parts: [{ text: agentPrompt }] }]
+            });
+
+            const textOutput = res.text?.trim() || '';
+            const cleanJsonMatch = textOutput.match(/\{[\s\S]*\}/);
+            if (!cleanJsonMatch) return;
+
+            const extracted = JSON.parse(cleanJsonMatch[0]);
+
+            // A. Simpan Memori Personal
+            if (extracted.new_memory && typeof extracted.new_memory === 'string' && extracted.new_memory.toLowerCase() !== 'null') {
+                const profilePath = path.join(profileDir, 'memory', 'made_ryan_profile.md');
+                if (fs.existsSync(profilePath)) {
+                    const nowStr = new Date().toISOString().slice(0, 10);
+                    const memoryLine = `\n- [${nowStr}] ${extracted.new_memory.replace(/\*/g, '').trim()}`;
+                    fs.appendFileSync(profilePath, memoryLine, 'utf-8');
+                    console.log(`✨ [MEMORI BARU TERSIMPAN]: ${extracted.new_memory}`);
+                }
+            }
+
+            // B. Simpan Pengetahuan / SOP Baru (Growth Engine)
+            if (extracted.new_knowledge && typeof extracted.new_knowledge === 'string' && extracted.new_knowledge.toLowerCase() !== 'null') {
+                const knowledgePath = path.join(profileDir, 'memory', 'learned_knowledge.md');
+                if (fs.existsSync(knowledgePath)) {
+                    const nowStr = new Date().toISOString().slice(0, 10);
+                    const knowledgeLine = `\n- [${nowStr}] (${senderName}): ${extracted.new_knowledge.replace(/\*/g, '').trim()}`;
+                    fs.appendFileSync(knowledgePath, knowledgeLine, 'utf-8');
+                    console.log(`🌱 [PENGETAHUAN BARU DIPELAJARI]: ${extracted.new_knowledge}`);
+                }
+            }
+
+            // C. Simpan Action Item / Tugas & Deadline
+            if (extracted.action_item && extracted.action_item.task && typeof extracted.action_item.task === 'string' && extracted.action_item.task.toLowerCase() !== 'null') {
+                const actionPath = path.join(profileDir, 'data_proyek', 'action_items.md');
+                if (fs.existsSync(actionPath)) {
+                    const nowStr = new Date().toISOString().replace(/T/, ' ').slice(0, 16);
+                    const id = 'ACT-' + Date.now().toString().slice(-3);
+                    const task = extracted.action_item.task.replace(/[\r\n|]/g, ' ').replace(/\*/g, '').trim();
+                    const pic = (extracted.action_item.assignee || senderName || 'Tim').replace(/[\r\n|]/g, '').trim();
+                    const deadline = (extracted.action_item.deadline || 'Menunggu Konfirmasi').replace(/[\r\n|]/g, '').trim();
+                    const line = `| ${id} | ${task} | ${pic} | ${deadline} | Pending | ${nowStr} |\n`;
+                    fs.appendFileSync(actionPath, line, 'utf-8');
+                    console.log(`📋 [ACTION ITEM DICATAT]: ${task} (PIC: ${pic}, Deadline: ${deadline})`);
+                }
+            }
+        } catch (err) {
+            console.warn('⚠️ [MULTI-AGENT BACKGROUND NOTE]:', err.message);
+        }
+    });
 }
 
 // ─── 5. Gemini AI Multimodal Engine (Teks + Gambar + Video + PDF + Voice Note) ──
@@ -832,6 +913,9 @@ async function handleIncomingMessage(msg, allowFromMe = false) {
                 markMessageProcessed(sent.id._serialized);
             }
             console.log(`📤 [PERSONAL DM] Balasan terkirim ke [${from}]`);
+
+            // Trigger Multi-Agent Memory & Growth Extraction di latar belakang
+            runBackgroundAgents(userMessage, replyText, dmSenderName, from, false);
             return;
         }
 
@@ -1009,6 +1093,9 @@ async function handleIncomingMessage(msg, allowFromMe = false) {
                     markMessageProcessed(sent.id._serialized);
                 }
                 console.log(`📤 [AUTO-REPLY GRUP] Balasan terkirim ke [${groupName}]`);
+
+                // Trigger Multi-Agent Memory & Growth Extraction di latar belakang
+                runBackgroundAgents(cleanQuestion, draftReply, senderName, msg.author || msg.from, true);
                 return;
             }
 
