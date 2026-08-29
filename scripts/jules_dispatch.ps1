@@ -86,6 +86,10 @@ if ($allAgents -or $agentsLower.Contains("vira") -or $agentsLower.Contains("visi
     $agentList += "4. **VIRA (Multimodal Vision & Voice QA)**:`n   - Verifikasi pengunduhan media HD tanpa penurunan resolusi.`n   - Tegakkan aturan strict visual evidence (anti-halusinasi) dan normalisasi audio OGG/Opus voice note."
 }
 
+if ($allAgents -or $agentsLower.Contains("kavya") -or $agentsLower.Contains("prompt")) {
+    $agentList += "5. **KAVYA (WA Prompt & Tone Engineer)**:`n   - Desain prompt_template.md yang adaptif untuk personal bot maupun bot divisi.`n   - Tegakkan aturan ketat NO-ASTERISK (*) dan format pesan WhatsApp yang bersih."
+}
+
 if ($agentList.Count -eq 0) {
     $agentList += "- **Tim Spesialis Terpilih**: $Agents (Ikuti seluruh standar arsitektur dan kualitas kode ekosistem Made Ryan)."
 }
