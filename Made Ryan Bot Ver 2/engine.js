@@ -448,7 +448,7 @@ function markMessageProcessed(msgId) {
 
 // ─── 8. Penyimpanan Media Otomatis dengan Resolusi Penuh (100% Original Quality) ───
 
-// Tier 1: HD Puppeteer Evaluator (Direct Decryption via browser engine)
+// Tier 1: HD Puppeteer Evaluator (Direct Decryption & Native RenderableURL via browser engine)
 async function downloadMediaHDPuppeteer(client, msg) {
     try {
         if (!client.pupPage || msg.type === 'chat') return null;
@@ -473,46 +473,64 @@ async function downloadMediaHDPuppeteer(client, msg) {
                 try { return window.require(name); } catch (e) { return null; }
             };
 
+            const MsgCollection = window.WAWebCollections?.Msg || window.Store?.Msg || getModule('WAWebCollections')?.Msg;
+            let msgModel = null;
+            if (MsgCollection) {
+                msgModel = MsgCollection.get(meta.id);
+                if (!msgModel && MsgCollection.models) {
+                    msgModel = MsgCollection.models.find(m => (m.id && (m.id._serialized === meta.id || m.id.id === meta.stanzaId || (m.id._serialized && m.id._serialized.endsWith(meta.stanzaId)))));
+                }
+                if (!msgModel && typeof MsgCollection.getMessagesById === 'function') {
+                    try {
+                        const res = await MsgCollection.getMessagesById([meta.id]);
+                        msgModel = res?.messages?.[0];
+                    } catch (err) {}
+                }
+            }
+
+            // Strategi 1: Gunakan native WhatsApp Web Media Download & RenderableUrl (Sangat ampuh untuk Video & Dokumen)
+            if (msgModel) {
+                try {
+                    if (msgModel.mediaData && msgModel.mediaData.mediaStage !== 'RESOLVED' && typeof msgModel.downloadMedia === 'function') {
+                        await msgModel.downloadMedia({ downloadEvenIfExpensive: true, rmrReason: 1 });
+                    }
+                    if (msgModel.mediaData?.renderableUrl) {
+                        const resp = await fetch(msgModel.mediaData.renderableUrl);
+                        const ab = await resp.arrayBuffer();
+                        let b64 = '';
+                        if (window.WWebJS && typeof window.WWebJS.arrayBufferToBase64Async === 'function') {
+                            b64 = await window.WWebJS.arrayBufferToBase64Async(ab);
+                        } else {
+                            const bytes = new Uint8Array(ab);
+                            let bin = '';
+                            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+                            b64 = btoa(bin);
+                        }
+                        if (b64 && b64.length > 0) {
+                            return {
+                                data: b64,
+                                mimetype: msgModel.mimetype || meta.mimetype || 'video/mp4',
+                                filename: msgModel.filename || meta.filename || 'media_hd',
+                                filesize: ab.byteLength,
+                                isThumbnail: false
+                            };
+                        }
+                    }
+                } catch (renderErr) {
+                    console.warn('Native renderableUrl download error:', renderErr);
+                }
+            }
+
+            // Strategi 2: Direct Decryption via WAWebDownloadManager
             const DownloadManagerModule = window.WAWebDownloadManager || getModule('WAWebDownloadManager');
             const downloadManager = DownloadManagerModule?.downloadManager || window.Store?.DownloadManager || DownloadManagerModule;
             
-            let targetDirectPath = meta.directPath;
-            let targetEncFilehash = meta.encFilehash;
-            let targetFilehash = meta.filehash;
-            let targetMediaKey = meta.mediaKey;
-            let targetMediaKeyTimestamp = meta.mediaKeyTimestamp;
-            let targetType = meta.type;
-
-            // Jika metadata directPath belum ada, cari model pesan di store/collections
-            if (!targetDirectPath || !targetMediaKey || !targetEncFilehash) {
-                const MsgCollection = window.WAWebCollections?.Msg || window.Store?.Msg || getModule('WAWebCollections')?.Msg;
-                if (MsgCollection) {
-                    let msgModel = MsgCollection.get(meta.id);
-                    if (!msgModel && MsgCollection.models) {
-                        msgModel = MsgCollection.models.find(m => (m.id && (m.id._serialized === meta.id || m.id.id === meta.stanzaId || (m.id._serialized && m.id._serialized.endsWith(meta.stanzaId)))));
-                    }
-                    if (!msgModel && typeof MsgCollection.getMessagesById === 'function') {
-                        try {
-                            const res = await MsgCollection.getMessagesById([meta.id]);
-                            msgModel = res?.messages?.[0];
-                        } catch (err) {}
-                    }
-
-                    if (msgModel) {
-                        if (msgModel.mediaData && msgModel.mediaData.mediaStage !== 'RESOLVED' && typeof msgModel.downloadMedia === 'function') {
-                            try {
-                                await msgModel.downloadMedia({ downloadEvenIfExpensive: true, rmrReason: 1 });
-                            } catch (dmErr) {}
-                        }
-                        targetDirectPath = targetDirectPath || msgModel.directPath;
-                        targetEncFilehash = targetEncFilehash || msgModel.encFilehash;
-                        targetFilehash = targetFilehash || msgModel.filehash;
-                        targetMediaKey = targetMediaKey || msgModel.mediaKey;
-                        targetMediaKeyTimestamp = targetMediaKeyTimestamp || msgModel.mediaKeyTimestamp;
-                        targetType = targetType || msgModel.type;
-                    }
-                }
-            }
+            let targetDirectPath = meta.directPath || msgModel?.directPath;
+            let targetEncFilehash = meta.encFilehash || msgModel?.encFilehash;
+            let targetFilehash = meta.filehash || msgModel?.filehash;
+            let targetMediaKey = meta.mediaKey || msgModel?.mediaKey;
+            let targetMediaKeyTimestamp = meta.mediaKeyTimestamp || msgModel?.mediaKeyTimestamp;
+            let targetType = meta.type || msgModel?.type || (meta.mimetype?.startsWith('video/') ? 'video' : (meta.mimetype === 'application/pdf' ? 'document' : 'image'));
 
             if (!downloadManager || !targetDirectPath || !targetMediaKey) {
                 throw new Error('Kunci media/DownloadManager tidak lengkap di context browser');
@@ -530,6 +548,7 @@ async function downloadMediaHDPuppeteer(client, msg) {
                 mediaKey: targetMediaKey,
                 mediaKeyTimestamp: targetMediaKeyTimestamp,
                 type: targetType,
+                mimetype: meta.mimetype,
                 signal: new AbortController().signal,
                 downloadQpl: mockQpl
             });
