@@ -87,8 +87,15 @@ if ($DryRun) {
     exit 0
 }
 
-# 4. Eksekusi Perintah Jules CLI
+# 4. Resolusi Binary Jules CLI
+$directBinaryPath = "$env:APPDATA\npm\node_modules\@google\jules\node_modules\.bin\jules.exe"
+$julesExec = if (Test-Path $directBinaryPath) { $directBinaryPath } else { "jules" }
+
+# 5. Eksekusi Perintah Jules CLI via Piping
 Write-Host "Mengirimkan sesi tugas ke Google Jules..." -ForegroundColor Cyan
+
+$tempPromptFile = Join-Path $env:TEMP "jules_task_$(Get-Date -Format 'yyyyMMdd_HHmmss').txt"
+[System.IO.File]::WriteAllText($tempPromptFile, $renderedPrompt, [System.Text.Encoding]::UTF8)
 
 $julesArgs = @("new")
 if ($Repo) {
@@ -97,13 +104,14 @@ if ($Repo) {
 if ($Parallel -gt 1) {
     $julesArgs += @("--parallel", $Parallel)
 }
-$julesArgs += $renderedPrompt
 
 try {
-    & jules @julesArgs
+    Get-Content $tempPromptFile -Raw -Encoding UTF8 | & $julesExec @julesArgs
     Write-Host "`nTugas berhasil dikirim ke Jules!" -ForegroundColor Green
     Write-Host "Cek status sesi kapan saja dengan: jules remote list --session" -ForegroundColor Yellow
     Write-Host "Tarik hasil kerja Jules dengan  : jules remote pull --session [SESSION_ID] --apply`n" -ForegroundColor Yellow
 } catch {
     Write-Error ("Gagal mengeksekusi jules CLI: " + $_.Exception.Message)
+} finally {
+    if (Test-Path $tempPromptFile) { Remove-Item $tempPromptFile -Force -ErrorAction SilentlyContinue }
 }
