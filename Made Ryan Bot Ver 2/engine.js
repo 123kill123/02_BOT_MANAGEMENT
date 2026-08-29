@@ -701,14 +701,18 @@ async function handleIncomingMessage(msg, allowFromMe = false) {
         // Anti-Looping Ketat: Bot TIDAK boleh merespon pesannya sendiri kecuali diizinkan (self-test)
         if (msg.fromMe && !allowFromMe) return;
 
-        const from = msg.from;
-        const isGroup = from.endsWith('@g.us');
+        const rawFrom = msg.from || '';
+        const rawTo = msg.to || '';
+        const remoteJid = msg.id?.remote || '';
+        const isGroup = rawFrom.endsWith('@g.us') || rawTo.endsWith('@g.us') || remoteJid.endsWith('@g.us');
+        const targetChatId = isGroup ? (rawFrom.endsWith('@g.us') ? rawFrom : (rawTo.endsWith('@g.us') ? rawTo : remoteJid)) : rawFrom;
+        const from = targetChatId;
         let userMessage = (msg.body || '').trim();
 
         // ── A. Penanganan Pesan Personal / DM (Private Chat) ─────────────────
         if (!isGroup) {
             // Cek apakah pesan adalah perintah approval Y / N dari Admin
-            const isApprovalHandled = await handleAdminApprovalCommand(msg, userMessage, from);
+            const isApprovalHandled = await handleAdminApprovalCommand(msg, userMessage, rawFrom);
             if (isApprovalHandled) return;
 
             // Jika whitelist aktif, hanya nomor admin yang diizinkan
@@ -1034,8 +1038,13 @@ client.on('message_create', async (msg) => {
     const msgId = msg.id?._serialized;
     if (msgId && botSentMessageIds.has(msgId)) return;
 
+    const rawFrom = msg.from || '';
+    const rawTo = msg.to || '';
+    const remoteJid = msg.id?.remote || '';
+    const isGroup = rawFrom.endsWith('@g.us') || rawTo.endsWith('@g.us') || remoteJid.endsWith('@g.us');
+
     // A. Jika Admin mengetikkan Y / N di DM (Self-Chat Approval)
-    if (!msg.from.endsWith('@g.us')) {
+    if (!isGroup) {
         const text = (msg.body || '').trim().toUpperCase();
         if (text === 'Y' || text === 'N' || text === 'YA' || text === 'NO' || text === 'TIDAK' || text.startsWith('Y ') || text.startsWith('N ')) {
             if (msgId && processedMessageIds.has(msgId)) return;
@@ -1046,7 +1055,7 @@ client.on('message_create', async (msg) => {
     }
 
     // B. Jika Admin mengetes / me-mention bot di dalam GRUP dari akun sendiri
-    if (msg.from.endsWith('@g.us')) {
+    if (isGroup) {
         const lowerMsg = (msg.body || '').toLowerCase();
         const currentConfig = getConfig();
         const botKeyword = (currentConfig.bot_name || 'arch draft').toLowerCase();
@@ -1059,7 +1068,8 @@ client.on('message_create', async (msg) => {
                           lowerMsg.includes('@studio') ||
                           lowerMsg.includes('@konstruksi') ||
                           lowerMsg.includes(`@${botKeyword}`) ||
-                          (msg.mentionedIds && msg.mentionedIds.length > 0);
+                          (msg.mentionedIds && msg.mentionedIds.length > 0) ||
+                          (msg._data?.mentionedJidList && msg._data.mentionedJidList.length > 0);
 
         if (isSelfTag) {
             if (msgId && processedMessageIds.has(msgId)) return;
