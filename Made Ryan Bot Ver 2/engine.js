@@ -448,72 +448,129 @@ function markMessageProcessed(msgId) {
 
 // ─── 8. Penyimpanan Media Otomatis dengan Resolusi Penuh (100% Original Quality) ───
 
-// Tier 1: HD Puppeteer Evaluator
+// Tier 1: HD Puppeteer Evaluator (Direct Decryption via browser engine)
 async function downloadMediaHDPuppeteer(client, msg) {
     try {
         if (!client.pupPage || msg.type === 'chat') return null;
 
-        const msgId = msg.id._serialized || msg.id.id || msg.id;
-        
-        return await client.pupPage.evaluate(async (msgId) => {
-            const Store = window.Store || window.WWebJS?.getStore?.();
-            if (!Store) throw new Error('Store tidak ditemukan di window');
+        const rawData = msg._data || {};
+        const mediaPayload = {
+            id: msg.id?._serialized || msg.id?.id || (typeof msg.id === 'string' ? msg.id : ''),
+            stanzaId: msg.id?.id || (typeof msg.id === 'string' ? msg.id.split('_').pop() : ''),
+            directPath: rawData.directPath || msg.directPath,
+            encFilehash: rawData.encFilehash || msg.encFilehash,
+            filehash: rawData.filehash || msg.filehash,
+            mediaKey: rawData.mediaKey || msg.mediaKey,
+            mediaKeyTimestamp: rawData.mediaKeyTimestamp || msg.mediaKeyTimestamp,
+            type: rawData.type || msg.type,
+            size: rawData.size || msg.size,
+            mimetype: rawData.mimetype || msg.mimetype || 'image/jpeg',
+            filename: rawData.filename || msg.filename || 'media_hd'
+        };
+
+        return await client.pupPage.evaluate(async (meta) => {
+            const getModule = (name) => {
+                try { return window.require(name); } catch (e) { return null; }
+            };
+
+            const DownloadManagerModule = window.WAWebDownloadManager || getModule('WAWebDownloadManager');
+            const downloadManager = DownloadManagerModule?.downloadManager || window.Store?.DownloadManager || DownloadManagerModule;
             
-            const MsgCollection = window.WAWebCollections?.Msg || Store.Msg;
-            if (!MsgCollection) throw new Error('WAWebCollections.Msg tidak ditemukan');
-            
-            const msgModel = MsgCollection.get(msgId);
-            if (!msgModel) throw new Error('Model pesan tidak ditemukan');
-            
-            if (msgModel.mediaData && msgModel.mediaData.mediaStage !== 'RESOLVED') {
-                await msgModel.downloadMedia({
-                    downloadEvenIfExpensive: true,
-                    rmrReason: 1
+            let targetDirectPath = meta.directPath;
+            let targetEncFilehash = meta.encFilehash;
+            let targetFilehash = meta.filehash;
+            let targetMediaKey = meta.mediaKey;
+            let targetMediaKeyTimestamp = meta.mediaKeyTimestamp;
+            let targetType = meta.type;
+
+            // Jika metadata directPath belum ada, cari model pesan di store/collections
+            if (!targetDirectPath || !targetMediaKey || !targetEncFilehash) {
+                const MsgCollection = window.WAWebCollections?.Msg || window.Store?.Msg || getModule('WAWebCollections')?.Msg;
+                if (MsgCollection) {
+                    let msgModel = MsgCollection.get(meta.id);
+                    if (!msgModel && MsgCollection.models) {
+                        msgModel = MsgCollection.models.find(m => (m.id && (m.id._serialized === meta.id || m.id.id === meta.stanzaId || (m.id._serialized && m.id._serialized.endsWith(meta.stanzaId)))));
+                    }
+                    if (!msgModel && typeof MsgCollection.getMessagesById === 'function') {
+                        try {
+                            const res = await MsgCollection.getMessagesById([meta.id]);
+                            msgModel = res?.messages?.[0];
+                        } catch (err) {}
+                    }
+
+                    if (msgModel) {
+                        if (msgModel.mediaData && msgModel.mediaData.mediaStage !== 'RESOLVED' && typeof msgModel.downloadMedia === 'function') {
+                            try {
+                                await msgModel.downloadMedia({ downloadEvenIfExpensive: true, rmrReason: 1 });
+                            } catch (dmErr) {}
+                        }
+                        targetDirectPath = targetDirectPath || msgModel.directPath;
+                        targetEncFilehash = targetEncFilehash || msgModel.encFilehash;
+                        targetFilehash = targetFilehash || msgModel.filehash;
+                        targetMediaKey = targetMediaKey || msgModel.mediaKey;
+                        targetMediaKeyTimestamp = targetMediaKeyTimestamp || msgModel.mediaKeyTimestamp;
+                        targetType = targetType || msgModel.type;
+                    }
+                }
+            }
+
+            if (!downloadManager || !targetDirectPath || !targetMediaKey) {
+                throw new Error('Kunci media/DownloadManager tidak lengkap di context browser');
+            }
+
+            const mockQpl = {
+                addAnnotations: () => mockQpl,
+                addPoint: () => mockQpl,
+            };
+
+            const decryptedStream = await downloadManager.downloadAndMaybeDecrypt({
+                directPath: targetDirectPath,
+                encFilehash: targetEncFilehash,
+                filehash: targetFilehash,
+                mediaKey: targetMediaKey,
+                mediaKeyTimestamp: targetMediaKeyTimestamp,
+                type: targetType,
+                signal: new AbortController().signal,
+                downloadQpl: mockQpl
+            });
+
+            if (!decryptedStream) throw new Error('Decrypted stream kosong');
+
+            let b64Data = '';
+            if (window.WWebJS && typeof window.WWebJS.arrayBufferToBase64Async === 'function') {
+                b64Data = await window.WWebJS.arrayBufferToBase64Async(decryptedStream);
+            } else if (decryptedStream instanceof ArrayBuffer || ArrayBuffer.isView(decryptedStream)) {
+                const bytes = new Uint8Array(decryptedStream.buffer || decryptedStream);
+                let binary = '';
+                const len = bytes.byteLength;
+                for (let i = 0; i < len; i++) {
+                    binary += String.fromCharCode(bytes[i]);
+                }
+                b64Data = btoa(binary);
+            } else {
+                const blob = decryptedStream instanceof Blob ? decryptedStream : new Blob([decryptedStream]);
+                const reader = new FileReader();
+                b64Data = await new Promise((resolve, reject) => {
+                    reader.onloadend = () => {
+                        if (reader.result) {
+                            resolve(reader.result.toString().split(',')[1]);
+                        } else {
+                            reject(new Error('FileReader result kosong'));
+                        }
+                    };
+                    reader.onerror = reject;
+                    reader.readAsDataURL(blob);
                 });
             }
 
-            const downloadManager = window.WAWebDownloadManager?.downloadManager || Store.DownloadManager;
-            if (!downloadManager) throw new Error('DownloadManager tidak ditemukan');
-            
-            const decryptedStream = await downloadManager.downloadAndMaybeDecrypt({
-                directPath: msgModel.directPath,
-                encFilehash: msgModel.encFilehash,
-                filehash: msgModel.filehash,
-                mediaKey: msgModel.mediaKey,
-                mediaKeyTimestamp: msgModel.mediaKeyTimestamp,
-                type: msgModel.type,
-                signal: new AbortController().signal
-            });
-
-            // Ensure decryptedStream is a Blob before using FileReader.
-            // In some WWebJS versions it might return an ArrayBuffer.
-            const blob = decryptedStream instanceof Blob ? decryptedStream : new Blob([decryptedStream]);
-            
-            // Read the Blob to Base64
-            const reader = new FileReader();
-            const base64Promise = new Promise((resolve, reject) => {
-                reader.onloadend = () => {
-                    if (reader.result) {
-                        const b64 = reader.result.toString().split(',')[1];
-                        resolve(b64);
-                    } else {
-                        reject(new Error('FileReader result kosong'));
-                    }
-                };
-                reader.onerror = reject;
-            });
-            reader.readAsDataURL(blob);
-            
-            const b64Data = await base64Promise;
-            
             return {
                 data: b64Data,
-                mimetype: msgModel.mimetype,
-                filename: msgModel.filename || msgModel.title || 'media_hd_pup',
-                filesize: msgModel.size || decryptedStream.size,
+                mimetype: meta.mimetype || 'image/jpeg',
+                filename: meta.filename || 'media_hd',
+                filesize: meta.size || b64Data.length,
                 isThumbnail: false
             };
-        }, msgId);
+        }, mediaPayload);
     } catch (e) {
         console.warn('⚠️ [Tier 1 HD Puppeteer] Gagal mengambil media resolusi tinggi:', e.message);
         return null;
@@ -562,68 +619,8 @@ async function downloadMediaWithRetry(msg, maxRetries = 4) {
     return null;
 }
 
-function saveIncomingMedia(downloaded, msg, isGroup) {
-    try {
-        if (!downloaded || !downloaded.data) return null;
+// saveIncomingMedia dinonaktifkan untuk optimasi In-Memory (Zero Disk I/O)
 
-        const currentConfig = getConfig();
-        const mediaFolderName = currentConfig.media_download_dir || 'media_downloads';
-        const mediaDir = path.join(profileDir, mediaFolderName);
-        if (!fs.existsSync(mediaDir)) {
-            fs.mkdirSync(mediaDir, { recursive: true });
-        }
-
-        const mimeToExt = {
-            'image/jpeg': '.jpg',
-            'image/jpg': '.jpg',
-            'image/png': '.png',
-            'image/webp': '.webp',
-            'image/gif': '.gif',
-            'image/heic': '.heic',
-            'video/mp4': '.mp4',
-            'video/3gpp': '.3gp',
-            'video/quicktime': '.mov',
-            'audio/ogg': '.ogg',
-            'audio/mp4': '.m4a',
-            'audio/mpeg': '.mp3',
-            'application/pdf': '.pdf',
-            'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
-            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
-            'application/vnd.ms-excel': '.xls',
-            'application/acad': '.dwg',
-            'application/x-acad': '.dwg',
-            'application/autocad_dwg': '.dwg',
-            'image/vnd.dwg': '.dwg'
-        };
-
-        const ext = mimeToExt[downloaded.mimetype] || (downloaded.filename ? path.extname(downloaded.filename) : '.jpg');
-        const now = new Date();
-        const dateStr = now.toISOString().replace(/T/, '_').replace(/[:.]/g, '-').slice(0, 19);
-        const senderClean = (msg.author || msg.from || 'user').replace(/[@.c_us]/g, '');
-        const originType = isGroup ? 'GRUP' : 'DM';
-        const baseName = downloaded.filename ? path.basename(downloaded.filename, path.extname(downloaded.filename)).replace(/[^a-zA-Z0-9_-]/g, '_') : 'berkas_original';
-        
-        const finalFileName = `${dateStr}_${originType}_${senderClean}_${baseName}${ext}`;
-        const targetFilePath = path.join(mediaDir, finalFileName);
-
-        // Simpan data biner mentah tanpa kompresi atau penurunan resolusi
-        const rawBuffer = Buffer.from(downloaded.data, 'base64');
-        fs.writeFileSync(targetFilePath, rawBuffer);
-        
-        const fileSizeKb = (rawBuffer.length / 1024).toFixed(1);
-        console.log(`💾 [MEDIA HD TERSIMPAN: ${fileSizeKb} KB] File: ${targetFilePath}`);
-        
-        return {
-            filePath: targetFilePath,
-            fileName: finalFileName,
-            folder: mediaFolderName,
-            sizeKb: fileSizeKb
-        };
-    } catch (err) {
-        console.error('⚠️ Gagal menyimpan file media HD lokal:', err.message);
-        return null;
-    }
-}
 
 // ─── 9. Handler Approval Khusus Admin (Y / N) ──────────────────────────────────
 async function handleAdminApprovalCommand(msg, userMessage, from) {
@@ -727,7 +724,7 @@ async function handleIncomingMessage(msg) {
 
             // Unduh media jika ada (dengan resolusi penuh), atau ambil dari pesan yang di-quote
             let mediaAttachment = null;
-            let savedMediaInfo = null;
+            
             let mediaFailedToDownload = false;
 
             if (msg.hasMedia) {
@@ -739,7 +736,7 @@ async function handleIncomingMessage(msg) {
                         data: downloaded.data,
                         filename: downloaded.filename
                     };
-                    savedMediaInfo = saveIncomingMedia(downloaded, msg, false);
+                    
                 } else {
                     console.warn(`⚠️ [DM MEDIA] Gagal mengunduh file media asli beresolusi tinggi.`);
                     mediaFailedToDownload = true;
@@ -756,7 +753,7 @@ async function handleIncomingMessage(msg) {
                                 data: downloaded.data,
                                 filename: downloaded.filename
                             };
-                            savedMediaInfo = saveIncomingMedia(downloaded, quoted, false);
+                            
                         } else {
                             console.warn(`⚠️ [DM QUOTED MEDIA] Gagal mengunduh file media dari pesan yang di-quote.`);
                             mediaFailedToDownload = true;
@@ -802,9 +799,7 @@ async function handleIncomingMessage(msg) {
 
             let replyText = await getAIResponse(userMessage, mediaAttachment);
 
-            if (savedMediaInfo) {
-                replyText = `📁 [BERKAS RESOLUSI ASLI TERSIMPAN: ${savedMediaInfo.fileName} (${savedMediaInfo.sizeKb} KB)]\n\n${replyText}`;
-            }
+
 
             const sent = await client.sendMessage(from, replyText);
             if (sent?.id?._serialized) {
@@ -873,7 +868,7 @@ async function handleIncomingMessage(msg) {
 
             // Unduh media jika ada lampiran, atau ambil dari pesan yang di-quote
             let mediaAttachment = null;
-            let savedMediaInfo = null;
+            
             let mediaFailedToDownload = false;
 
             if (msg.hasMedia) {
@@ -885,7 +880,7 @@ async function handleIncomingMessage(msg) {
                         data: downloaded.data,
                         filename: downloaded.filename
                     };
-                    savedMediaInfo = saveIncomingMedia(downloaded, msg, true);
+                    
                 } else {
                     console.warn(`⚠️ [GRUP MEDIA] Gagal mengunduh file media asli.`);
                     mediaFailedToDownload = true;
@@ -902,7 +897,7 @@ async function handleIncomingMessage(msg) {
                                 data: downloaded.data,
                                 filename: downloaded.filename
                             };
-                            savedMediaInfo = saveIncomingMedia(downloaded, quoted, true);
+                            
                         } else {
                             console.warn(`⚠️ [GRUP QUOTED MEDIA] Gagal mengunduh file media dari pesan yang di-quote.`);
                             mediaFailedToDownload = true;
@@ -958,9 +953,7 @@ async function handleIncomingMessage(msg) {
             recordContactInteraction(senderName, msg.author || msg.from, `Grup (${groupName})`, cleanQuestion);
 
             let draftReply = await getAIResponse(cleanQuestion, mediaAttachment);
-            if (savedMediaInfo) {
-                draftReply = `📁 [BERKAS RESOLUSI ASLI TERSIMPAN: ${savedMediaInfo.fileName} (${savedMediaInfo.sizeKb} KB)]\n\n${draftReply}`;
-            }
+
 
             const isSensitive = isImportantOrSensitive(cleanQuestion);
 
