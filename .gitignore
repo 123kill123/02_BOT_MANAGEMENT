@@ -12,9 +12,41 @@ package-lock.json
 .wwebjs_auth/
 .wwebjs_cache/
 arch_draft_ai_sessions/
+.wwebjs_*
 
-# Media Downloads & Temporary Files
+# Media Downloads & Temporary Heavy Files (Text-only repository)
+**/media_downloads/**
 media_downloads/
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.webp
+*.mp3
+*.ogg
+*.opus
+*.m4a
+*.wav
+*.mp4
+*.mov
+*.avi
+*.pdf
+*.zip
+*.rar
+*.7z
+*.tar.gz
+*.dwg
+*.dxf
+*.skp
+*.rvt
+*.rfa
+*.3dm
+*.max
+*.blend
+*.obj
+*.fbx
+
+# Logs & Diagnostics
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -25,3 +57,4 @@ yarn-error.log*
 Thumbs.db
 .vscode/
 .idea/
+*.tmp

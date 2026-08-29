@@ -13,8 +13,11 @@
 3. **Multimodal & Anti-Halusinasi**:
    - Analisis media (gambar/PDF/audio) WAJIB berbasis bukti visual/audio nyata. Dilarang mengarang detail atau nama yang tidak terlihat.
    - Normalisasi MIME audio untuk voice note WhatsApp (`audio/ogg`, `audio/m4a`, `audio/mp3`, `audio/wav`).
-4. **Kerahasiaan Data**: Jaga kerahasiaan data klien dan nominal biaya internal.
-5. **Keamanan & Git**: Jangan pernah memasukkan API Key atau token sesi langsung ke dalam kode. Gunakan variabel lingkungan `.env`.
+4. **Prinsip Repositori Ringan & File Bayangan (Mock / Dummy Data)**:
+   - Dilarang membuat, memproses, atau melakukan commit terhadap file binary berat (> 10 MB, arsip `.zip`, model 3D biner, file video, dsb) atau file media riil ke Git.
+   - Jika membutuhkan bahan uji coba media/gambar/audio, buat sendiri data bayangan/mock secara dinamis di kode (contoh: *base64 1x1 transparent PNG buffer*, dummy mock object, atau synthetic buffer).
+5. **Kerahasiaan Data**: Jaga kerahasiaan data klien dan nominal biaya internal.
+6. **Keamanan & Git**: Jangan pernah memasukkan API Key atau token sesi langsung ke dalam kode. Gunakan variabel lingkungan `.env`.
 
 ## 🧪 PROTOKOL PENGUJIAN OTOMATIS (MANDATORY TESTING & VERIFICATION)
 Sebelum menyelesaikan tugas, Anda WAJIB menjalankan pengujian mandiri di terminal:
@@ -27,4 +30,4 @@ Sebelum menyelesaikan tugas, Anda WAJIB menjalankan pengujian mandiri di termina
 {{ACCEPTANCE_CRITERIA}}
 - Seluruh pengujian mandiri (syntax check & test script) berhasil lulus tanpa error (Exit Code 0).
 - Tidak ada regresi pada fitur WhatsApp bot dan multimodal AI.
-
+- Repositori tetap bersih dan ringan.
