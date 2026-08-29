@@ -132,29 +132,59 @@ function getDepartmentContext() {
 
 // ─── 5. Gemini AI Multimodal Engine (Teks + Gambar + Video + PDF + Voice Note) ──
 const SUPPORTED_GEMINI_MIMES = new Set([
-    'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif',
-    'video/mp4', 'video/mpeg', 'video/mov', 'video/avi', 'video/webm', 'video/3gpp',
-    'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/aac', 'audio/m4a', 'audio/mp4',
+    'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/gif',
+    'video/mp4', 'video/mpeg', 'video/mov', 'video/quicktime', 'video/avi', 'video/webm', 'video/3gpp',
+    'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/aac', 'audio/m4a', 'audio/mp4', 'audio/mpeg', 'audio/webm', 'audio/flac',
     'application/pdf', 'text/plain', 'text/html', 'text/csv', 'text/markdown'
 ]);
+
+function normalizeMimeType(rawMime) {
+    if (!rawMime) return 'application/octet-stream';
+    let clean = rawMime.split(';')[0].trim().toLowerCase();
+    if (clean === 'audio/ogg' || clean.includes('opus')) return 'audio/ogg';
+    if (clean === 'audio/x-m4a' || clean === 'audio/m4a') return 'audio/m4a';
+    if (clean === 'audio/mp4') return 'audio/mp4';
+    if (clean === 'audio/mpeg' || clean === 'audio/mp3') return 'audio/mp3';
+    if (clean === 'image/jpg') return 'image/jpeg';
+    return clean;
+}
 
 async function callGemini(model, userMessage, contextData, systemPrompt, mediaAttachment = null) {
     const parts = [];
 
-    // Jika ada lampiran media (Gambar / Video / PDF / Audio)
+    // Jika ada lampiran media (Gambar / Video / PDF / Audio / Voice Note)
+    let isMediaAttached = false;
+    let mediaTypeCategory = 'teks';
+
     if (mediaAttachment && mediaAttachment.data && mediaAttachment.mimetype) {
-        const mime = mediaAttachment.mimetype.toLowerCase();
-        if (SUPPORTED_GEMINI_MIMES.has(mime) || mime.startsWith('image/') || mime.startsWith('video/') || mime.startsWith('audio/')) {
+        const cleanMime = normalizeMimeType(mediaAttachment.mimetype);
+        if (SUPPORTED_GEMINI_MIMES.has(cleanMime) || cleanMime.startsWith('image/') || cleanMime.startsWith('video/') || cleanMime.startsWith('audio/')) {
             parts.push({
                 inlineData: {
-                    mimeType: mime,
+                    mimeType: cleanMime,
                     data: mediaAttachment.data
                 }
             });
+            isMediaAttached = true;
+            if (cleanMime.startsWith('image/')) mediaTypeCategory = 'gambar';
+            else if (cleanMime.startsWith('audio/')) mediaTypeCategory = 'voice note / audio';
+            else if (cleanMime === 'application/pdf') mediaTypeCategory = 'dokumen PDF';
+            else if (cleanMime.startsWith('video/')) mediaTypeCategory = 'video';
         }
     }
 
-    const textPrompt = `Data referensi dan SOP proyek:\n\n${contextData}\n\nPesan / Permintaan Pengguna:\n${userMessage || '(Pengguna melampirkan berkas dokumen/gambar/media. Berikan hasil analisa dan rekomendasi solutif.)'}`;
+    let mediaInstruction = '';
+    if (isMediaAttached) {
+        mediaInstruction = `
+--- INSTRUKSI ANALISIS MEDIA (${mediaTypeCategory.toUpperCase()}) ---
+1. STRICT ANTI-HALUSINASI: Analisis HANYA fakta visual atau audio yang BENAR-BENAR TERLIHAT atau TERDENGAR secara jelas pada lampiran. Dilarang mengarang objek, dimensi, teks teknis, nama ruang, atau kondisi yang tidak tampak.
+2. RESOLUSI & KELAYAKAN: Jika gambar/dokumen beresolusi rendah, pecah/buram saat diperbesar, atau tulisan pada denah/gambar kerja tidak terbaca, sampaikan dengan jujur bagian mana yang tidak terbaca dan sarankan pengirim untuk mengirimkan foto detail close-up atau mengirim ulang sebagai "Dokumen" (file PDF/DWG asli) agar tidak terkompresi.
+3. VOICE NOTE / PESAN SUARA: Dengarkan dengan seksama, rangkum inti pesan/pertanyaan yang disampaikan di rekaman suara, lalu berikan jawaban yang relevan dan solutif.
+4. PEMISAHAN DATA: Pisahkan antara apa yang terlihat/terdengar secara langsung pada berkas dengan rekomendasi langkah kerja berdasarkan SOP.
+-----------------------------------------------------\n`;
+    }
+
+    const textPrompt = `${mediaInstruction}Data referensi dan SOP proyek:\n\n${contextData}\n\nPesan / Permintaan Pengguna:\n${userMessage || '(Pengguna melampirkan berkas media tanpa teks tambahan. Berikan hasil observasi objektif dan rekomendasi solutif.)'}`;
     parts.push({ text: textPrompt });
 
     const response = await ai.models.generateContent({
@@ -554,7 +584,7 @@ async function handleIncomingMessage(msg) {
                 }
             }
 
-            // Unduh media jika ada (dengan resolusi penuh)
+            // Unduh media jika ada (dengan resolusi penuh), atau ambil dari pesan yang di-quote
             let mediaAttachment = null;
             let savedMediaInfo = null;
 
@@ -571,24 +601,43 @@ async function handleIncomingMessage(msg) {
                 } else {
                     console.warn(`⚠️ [DM MEDIA] Gagal mengunduh file media asli beresolusi tinggi.`);
                 }
+            } else if (msg.hasQuotedMsg) {
+                try {
+                    const quoted = await msg.getQuotedMessage();
+                    if (quoted && quoted.hasMedia) {
+                        console.log(`📥 [DM QUOTED MEDIA HD] Mengunduh lampiran ${quoted.type} dari pesan yang di-quote...`);
+                        const downloaded = await downloadMediaWithRetry(quoted, 4);
+                        if (downloaded && downloaded.data) {
+                            mediaAttachment = {
+                                mimetype: downloaded.mimetype,
+                                data: downloaded.data,
+                                filename: downloaded.filename
+                            };
+                            savedMediaInfo = saveIncomingMedia(downloaded, quoted, false);
+                        }
+                    }
+                } catch (e) {
+                    console.warn('⚠️ Gagal download media quoted DM:', e.message);
+                }
             }
 
             if (!userMessage && !mediaAttachment) return;
 
             if (!userMessage && mediaAttachment) {
                 const fileName = mediaAttachment.filename || 'berkas';
-                if (msg.type === 'ptt' || msg.type === 'audio') {
-                    userMessage = 'Tolong dengarkan dan transkrip pesan suara ini, lalu berikan analisa dan rekomendasi solutif sesuai SOP proyek.';
-                } else if (msg.type === 'image' || mediaAttachment.mimetype?.startsWith('image/')) {
-                    userMessage = 'Tolong periksa dan analisa gambar teknis ini dalam resolusi penuh secara detail. Berikan poin temuan analisa dan rekomendasi tindak lanjutnya berdasarkan SOP proyek.';
-                } else if (mediaAttachment.mimetype === 'application/pdf') {
+                const cleanMime = normalizeMimeType(mediaAttachment.mimetype);
+                if (msg.type === 'ptt' || msg.type === 'audio' || cleanMime.startsWith('audio/')) {
+                    userMessage = 'Tolong dengarkan dan transkrip pesan suara (voice note) ini dengan teliti, lalu berikan analisa dan rekomendasi solutif sesuai SOP proyek.';
+                } else if (msg.type === 'image' || cleanMime.startsWith('image/')) {
+                    userMessage = 'Tolong periksa dan analisa gambar teknis ini secara objektif dalam resolusi penuh. Berikan poin temuan analisa faktual dan rekomendasi tindak lanjutnya berdasarkan SOP proyek.';
+                } else if (cleanMime === 'application/pdf') {
                     userMessage = `Tolong baca dan analisa dokumen PDF (${fileName}) ini secara menyeluruh. Rangkum poin-poin penting dan rekomendasi tindak lanjutnya sesuai SOP proyek.`;
                 } else {
                     userMessage = `Pengguna melampirkan berkas dokumen proyek (${fileName}). Berikan analisa dan instruksi tindak lanjut sesuai SOP proyek.`;
                 }
             } else if (userMessage && mediaAttachment) {
                 const fileName = mediaAttachment.filename || 'berkas';
-                userMessage = `Pengguna melampirkan berkas (${fileName}, tipe: ${mediaAttachment.mimetype}) dengan catatan: "${userMessage}". Tolong analisa berkas tersebut bersama catatan pengguna dalam resolusi penuh secara detail dan berikan rekomendasi solutif berdasarkan SOP proyek.`;
+                userMessage = `Pengguna melampirkan berkas (${fileName}, tipe: ${mediaAttachment.mimetype}) dengan catatan: "${userMessage}". Tolong analisa berkas tersebut bersama catatan pengguna secara faktual tanpa halusinasi dan berikan rekomendasi solutif berdasarkan SOP proyek.`;
             }
 
             console.log(`\n📥 [PERSONAL DM] Pesan dari [${from}]: "${userMessage.substring(0, 100)}..."`);
@@ -663,7 +712,7 @@ async function handleIncomingMessage(msg) {
                 else if (msg.author) senderName = msg.author.replace('@c.us', '');
             } catch {}
 
-            // Unduh media jika ada lampiran
+            // Unduh media jika ada lampiran, atau ambil dari pesan yang di-quote
             let mediaAttachment = null;
             let savedMediaInfo = null;
 
@@ -679,6 +728,24 @@ async function handleIncomingMessage(msg) {
                     savedMediaInfo = saveIncomingMedia(downloaded, msg, true);
                 } else {
                     console.warn(`⚠️ [GRUP MEDIA] Gagal mengunduh file media asli.`);
+                }
+            } else if (msg.hasQuotedMsg) {
+                try {
+                    const quoted = await msg.getQuotedMessage();
+                    if (quoted && quoted.hasMedia) {
+                        console.log(`📥 [GRUP QUOTED MEDIA HD] Mengunduh lampiran ${quoted.type} dari pesan yang di-quote...`);
+                        const downloaded = await downloadMediaWithRetry(quoted, 4);
+                        if (downloaded && downloaded.data) {
+                            mediaAttachment = {
+                                mimetype: downloaded.mimetype,
+                                data: downloaded.data,
+                                filename: downloaded.filename
+                            };
+                            savedMediaInfo = saveIncomingMedia(downloaded, quoted, true);
+                        }
+                    }
+                } catch (e) {
+                    console.warn('⚠️ Gagal download media quoted grup:', e.message);
                 }
             }
 
@@ -696,6 +763,21 @@ async function handleIncomingMessage(msg) {
 
             if (!cleanQuestion && !mediaAttachment) {
                 cleanQuestion = 'Halo bot, ada yang bisa dibantu?';
+            } else if (!cleanQuestion && mediaAttachment) {
+                const fileName = mediaAttachment.filename || 'berkas';
+                const cleanMime = normalizeMimeType(mediaAttachment.mimetype);
+                if (msg.type === 'ptt' || msg.type === 'audio' || cleanMime.startsWith('audio/')) {
+                    cleanQuestion = 'Tolong dengarkan dan transkrip rekaman suara (voice note) ini dengan cermat, lalu berikan analisa dan rekomendasi solutif sesuai SOP proyek.';
+                } else if (msg.type === 'image' || cleanMime.startsWith('image/')) {
+                    cleanQuestion = 'Tolong periksa dan analisa gambar teknis ini secara objektif dalam resolusi penuh. Berikan poin temuan analisa faktual dan rekomendasi tindak lanjutnya berdasarkan SOP proyek.';
+                } else if (cleanMime === 'application/pdf') {
+                    cleanQuestion = `Tolong baca dan analisa dokumen PDF (${fileName}) ini secara menyeluruh. Rangkum poin-poin penting dan rekomendasi tindak lanjutnya sesuai SOP proyek.`;
+                } else {
+                    cleanQuestion = `Pengguna melampirkan berkas dokumen proyek (${fileName}). Berikan analisa dan instruksi tindak lanjut sesuai SOP proyek.`;
+                }
+            } else if (cleanQuestion && mediaAttachment) {
+                const fileName = mediaAttachment.filename || 'berkas';
+                cleanQuestion = `Pengguna melampirkan berkas (${fileName}, tipe: ${mediaAttachment.mimetype}) dengan catatan: "${cleanQuestion}". Tolong analisa berkas tersebut bersama catatan pengguna secara faktual tanpa halusinasi dan berikan rekomendasi solutif berdasarkan SOP proyek.`;
             }
 
             console.log(`\n👥 [GRUP DITAG: ${groupName}] Pesan dari [${senderName}]: "${cleanQuestion}"`);
