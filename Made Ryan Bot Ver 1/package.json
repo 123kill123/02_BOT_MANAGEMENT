@@ -1,0 +1,20 @@
+{
+  "name": "arch-draft-ai-management",
+  "version": "1.0.0",
+  "description": "Arch Draft AI - Management & Project Coordination WhatsApp Bot by Made Ryan (Version 1)",
+  "main": "engine.js",
+  "type": "module",
+  "scripts": {
+    "start": "node engine.js",
+    "start:fresh": "node engine.js --fresh",
+    "login": "node engine.js --fresh",
+    "test": "node test-system.mjs"
+  },
+  "dependencies": {
+    "@google/genai": "^2.19.0",
+    "dotenv": "^16.4.7",
+    "qrcode": "^1.5.3",
+    "qrcode-terminal": "^0.12.0",
+    "whatsapp-web.js": "github:pedroslopez/whatsapp-web.js#main"
+  }
+}

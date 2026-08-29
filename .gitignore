@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Environment & API Keys (CRITICAL - DO NOT COMMIT)
+.env
+.env.local
+.env.*.local
+*.env
+
+# WhatsApp Web Sessions & Auth Cache
+.wwebjs_auth/
+.wwebjs_cache/
+arch_draft_ai_sessions/
+
+# Media Downloads & Temporary Files
+media_downloads/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS and IDE Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

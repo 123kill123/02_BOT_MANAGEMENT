@@ -1,0 +1,19 @@
+{
+  "department": "Manajemen & Koordinasi Proyek",
+  "bot_name": "Arch Draft AI - Management",
+  "profile_code": "02_management",
+  "prompt_file": "prompt_management.md",
+  "persistent_session": false,
+  "whitelist_only": false,
+  "admin_numbers": [
+    "6285737656770",
+    "085737656770"
+  ],
+  "target_groups": {
+    "outsource": "OUTSOURCE - BLI RYAN - UPDATE CAD 2.0",
+    "studio": "Tim Desain & Studio",
+    "manajemen": "Tim Manajemen Proyek",
+    "konstruksi": "Koordinasi Lapangan"
+  },
+  "description": "Bot khusus koordinasi timeline, alur persetujuan, jadwal kickoff, milestone deliverable, dan tracking RFI proyek."
+}

@@ -1,0 +1,678 @@
+/**
+ * ==============================================================================
+ * ARCH DRAFT AI — WHATSAPP AUTOMATION ENGINE (PRODUCTION OPTIMIZED)
+ * Designed for Made Ryan Management, Studio & Construction Ecosystem
+ * ==============================================================================
+ */
+
+import pkg from 'whatsapp-web.js';
+const { Client, LocalAuth } = pkg;
+import qrcode from 'qrcode-terminal';
+import QRCode from 'qrcode';
+import { GoogleGenAI } from '@google/genai';
+import dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { exec, execSync } from 'child_process';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// ─── 1. Environment & AI Model Configuration ──────────────────────────────────
+dotenv.config({ path: path.join(__dirname, '.env') });
+
+const apiKey = process.env.GEMINI_API_KEY;
+const PRIMARY_MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const ADMIN_NUMBER = '6285737656770'; // Nomor WA Made Ryan
+
+if (!apiKey || apiKey === 'YOUR_GEMINI_API_KEY_HERE') {
+    console.error('⚠️  CRITICAL: GEMINI_API_KEY belum disetel pada file .env!');
+}
+
+const ai = new GoogleGenAI({ apiKey });
+
+// ─── 2. Resolusi Path & Konfigurasi Bot ───────────────────────────────────────
+const profileDir = __dirname;
+const configPath = path.join(profileDir, 'config.json');
+
+if (!fs.existsSync(configPath)) {
+    console.error(`❌ Konfigurasi tidak ditemukan di: ${configPath}`);
+    process.exit(1);
+}
+
+let config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+
+// Fungsi Dynamic Hot-Reload Konfigurasi (Tidak perlu restart atau re-login saat config.json diedit)
+function getConfig() {
+    try {
+        if (fs.existsSync(configPath)) {
+            config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+        }
+    } catch (e) {
+        console.warn('⚠️ Gagal reload config:', e.message);
+    }
+    return config;
+}
+
+console.log('\n================================================================');
+console.log(`🤖 ARCH DRAFT AI — SISTEM AKTIF: [${config.bot_name}]`);
+console.log(`📂 Folder Data   : ${profileDir}`);
+console.log(`🏢 Departemen    : ${config.department}`);
+console.log(`👤 Admin Approver: +${ADMIN_NUMBER}`);
+console.log(`🏷️ Mode Grup     : Tag @ Required | Filter Cerdas (Otomatis / Approval)`);
+console.log(`⚡ Model AI      : ${PRIMARY_MODEL} (Fallback: ${FALLBACK_MODEL})`);
+console.log('================================================================\n');
+
+// ─── 3. Memory & Antrean Approval ─────────────────────────────────────────────
+const pendingApprovals = new Map();
+let lastPendingId = null;
+
+// ─── 4. Loader Prompt & SOP Data Proyek (Hot-Reload Otomatis) ─────────────────
+function getDepartmentPrompt() {
+    try {
+        const currentConfig = getConfig();
+        const promptFileName = currentConfig.prompt_file || 'prompt.md';
+        const promptFilePath = path.join(profileDir, promptFileName);
+        if (fs.existsSync(promptFilePath)) {
+            return fs.readFileSync(promptFilePath, 'utf-8');
+        }
+    } catch (e) {
+        console.warn('⚠️ Gagal membaca file prompt:', e.message);
+    }
+    return `Anda adalah Arch Draft AI untuk ${config.department}. Jawab dengan santai, ringkas, jelas, solutif, dan DILARANG memakai tanda bintang (*).`;
+}
+
+function getDepartmentContext() {
+    let context = '';
+    const scanDirs = [
+        path.join(profileDir, 'data_proyek')
+    ];
+
+    const visited = new Set();
+
+    function scan(dir, baseDir) {
+        if (!fs.existsSync(dir)) return;
+        try {
+            const items = fs.readdirSync(dir);
+            for (const item of items) {
+                const fullPath = path.join(dir, item);
+                if (visited.has(fullPath)) continue;
+                visited.add(fullPath);
+
+                const stat = fs.statSync(fullPath);
+                if (stat.isDirectory()) {
+                    scan(fullPath, baseDir);
+                } else if (stat.isFile() && (item.endsWith('.md') || item.endsWith('.txt'))) {
+                    const rel = path.relative(baseDir, fullPath);
+                    const content = fs.readFileSync(fullPath, 'utf-8');
+                    context += `\n--- DOKUMEN [${rel}] ---\n${content}\n---\n`;
+                }
+            }
+        } catch (e) {
+            console.error(`Error membaca folder data di ${dir}:`, e.message);
+        }
+    }
+
+    for (const d of scanDirs) {
+        if (fs.existsSync(d)) {
+            scan(d, d);
+        }
+    }
+    return context;
+}
+
+// ─── 5. Gemini AI Multimodal Engine (Teks + Gambar + Voice Note) ──────────────
+async function callGemini(model, userMessage, contextData, systemPrompt, mediaAttachment = null) {
+    const parts = [];
+
+    // Jika ada lampiran media (Gambar / Foto / Voice Note / Audio)
+    if (mediaAttachment && mediaAttachment.data && mediaAttachment.mimetype) {
+        parts.push({
+            inlineData: {
+                mimeType: mediaAttachment.mimetype,
+                data: mediaAttachment.data
+            }
+        });
+    }
+
+    const textPrompt = `Data referensi dan SOP proyek:\n\n${contextData}\n\nPesan/Pertanyaan pengguna:\n${userMessage || '(Pengguna mengirimkan file media/suara tanpa teks tambahan. Tolong periksa dan tanggapi isinya secara profesional.)'}`;
+    parts.push({ text: textPrompt });
+
+    const response = await ai.models.generateContent({
+        model: model,
+        config: { systemInstruction: systemPrompt },
+        contents: [{
+            role: 'user',
+            parts: parts
+        }]
+    });
+    return response.text;
+}
+
+async function getAIResponse(userMessage, mediaAttachment = null) {
+    const contextData = getDepartmentContext();
+    const systemPrompt = getDepartmentPrompt();
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+            console.log(`🤖 Memproses jawaban multimodal (${PRIMARY_MODEL}) [Percobaan ${attempt}]...`);
+            let text = await callGemini(PRIMARY_MODEL, userMessage, contextData, systemPrompt, mediaAttachment);
+            return text.replace(/\*/g, '').trim();
+        } catch (error) {
+            console.warn(`⚠️ Percobaan ${attempt} (${PRIMARY_MODEL}) gagal:`, error.message);
+            if (attempt < 2) await new Promise(r => setTimeout(r, 1200));
+        }
+    }
+
+    try {
+        console.log(`🔄 Mengalihkan ke model cadangan (${FALLBACK_MODEL})...`);
+        let text = await callGemini(FALLBACK_MODEL, userMessage, contextData, systemPrompt, mediaAttachment);
+        return text.replace(/\*/g, '').trim();
+    } catch (fallbackError) {
+        console.error('❌ Gagal menghubungi server AI:', fallbackError.message);
+        return 'Maaf, sistem AI sedang mengalami lonjakan trafik sejenak. Silakan ulangi pertanyaan Anda.';
+    }
+}
+
+// ─── 6. Detektor Pertanyaan Penting / Sensitif ────────────────────────────────
+function isImportantOrSensitive(text) {
+    const lower = text.toLowerCase();
+    const sensitiveKeywords = [
+        'harga', 'fee', 'biaya', 'biayanya', 'rate', 'tarif', 'budget', 'anggaran',
+        'invoice', 'kontrak', 'contract', 'penawaran', 'rab', 'quotation', 'payment', 'bayar',
+        'link', 'download', 'unduh', 'gdrive', 'drive', 'dropbox', 'minta file', 'kirim file',
+        'akses', 'password', 'login', 'dokumen rahasia', 'data penting', 'data klien', 'minta data',
+        'minta dokumen', 'share link', 'link download', 'file master', 'file dwg proyek', 'file rvt'
+    ];
+    return sensitiveKeywords.some(kw => lower.includes(kw));
+}
+
+// ─── 7. Konfigurasi WhatsApp Web (LocalAuth Headless & Login Ulang) ───────────
+const sessionDir = path.join(__dirname, '.wwebjs_auth');
+const cacheDir = path.join(__dirname, '.wwebjs_cache');
+const qrHtmlPath = path.join(__dirname, 'qr_scan.html');
+
+function killOrphanPuppeteerProcesses() {
+    try {
+        if (process.platform === 'win32') {
+            execSync('powershell -NoProfile -Command "Get-Process chrome -ErrorAction SilentlyContinue | Where-Object { $_.Path -like \'*puppeteer*\' } | Stop-Process -Force"', { stdio: 'ignore' });
+        }
+    } catch {}
+}
+
+const isFreshRequested = process.argv.includes('--fresh') || 
+                         process.argv.includes('--login') || 
+                         process.argv.includes('--reset') || 
+                         process.env.RESET_AUTH === 'true';
+
+if (isFreshRequested) {
+    console.log('🔄 Mode Login Ulang Aktif: Melepaskan proses & membersihkan sesi lama...');
+    killOrphanPuppeteerProcesses();
+    try {
+        if (fs.existsSync(sessionDir)) fs.rmSync(sessionDir, { recursive: true, force: true });
+        if (fs.existsSync(cacheDir)) fs.rmSync(cacheDir, { recursive: true, force: true });
+        if (fs.existsSync(qrHtmlPath)) fs.rmSync(qrHtmlPath, { force: true });
+        console.log('✨ Sesi lama dibersihkan. Mempersiapkan QR Code baru.\n');
+    } catch (e) {
+        console.warn('⚠️ Catatan pembersihan sesi:', e.message);
+    }
+}
+
+function getChromeExecutablePath() {
+    const candidates = [
+        'C:\\Users\\NAMARI\\.cache\\puppeteer\\chrome\\win64-152.0.7977.54\\chrome-win64\\chrome.exe',
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
+    ];
+    for (const c of candidates) {
+        if (fs.existsSync(c)) return c;
+    }
+    return undefined;
+}
+
+const chromePath = getChromeExecutablePath();
+
+const client = new Client({
+    authStrategy: new LocalAuth({ dataPath: sessionDir }),
+    webVersionCache: {
+        type: 'remote',
+        remotePath: 'https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/2.2412.54.html'
+    },
+    puppeteer: {
+        headless: true,
+        ...(chromePath ? { executablePath: chromePath } : {}),
+        timeout: 60000,
+        args: [
+            '--no-sandbox',
+            '--disable-setuid-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-accelerated-2d-canvas',
+            '--no-first-run',
+            '--no-zygote',
+            '--disable-gpu',
+            '--disable-extensions'
+        ]
+    }
+});
+
+// Helper HTML QR Code
+async function showQRInBrowser(qrData) {
+    try {
+        const qrDataUrl = await QRCode.toDataURL(qrData, { width: 400, margin: 2 });
+        const htmlContent = `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="refresh" content="30">
+  <title>Scan QR - ${config.bot_name}</title>
+  <style>
+    body { font-family: sans-serif; background: #111; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+    h2 { color: #25D366; margin-bottom: 8px; }
+    p { color: #aaa; font-size: 14px; margin: 4px 0 24px; }
+    img { border-radius: 16px; box-shadow: 0 0 40px #25D36655; }
+    .note { margin-top: 20px; font-size: 12px; color: #555; }
+  </style>
+</head>
+<body>
+  <h2>🤖 ${config.bot_name}</h2>
+  <p>Scan QR Code ini dengan WhatsApp HP Anda</p>
+  <img src="${qrDataUrl}" alt="QR Code" />
+  <div class="note">Halaman ini auto-refresh setiap 30 detik</div>
+</body>
+</html>`;
+
+        const qrHtmlPath = path.join(__dirname, 'qr_scan.html');
+        fs.writeFileSync(qrHtmlPath, htmlContent, 'utf-8');
+        exec(`start "" "${qrHtmlPath}"`);
+        console.log(`🌐 QR Code otomatis dibuka di browser untuk kenyamanan scan.`);
+    } catch (e) {}
+}
+
+client.on('qr', async (qr) => {
+    console.log(`\n📸 Scan QR Code berikut untuk akun [${config.bot_name}]:`);
+    qrcode.generate(qr, { small: true });
+    await showQRInBrowser(qr);
+});
+
+client.on('loading_screen', (percent, message) => {
+    console.log(`⏳ Sinkronisasi WhatsApp: ${percent}% — ${message}`);
+});
+
+client.on('change_state', state => {
+    console.log(`🔄 Status Sesi: ${state}`);
+});
+
+let isBotReady = false;
+let heartbeatInterval = null;
+
+function markBotReady() {
+    if (isBotReady) return;
+    isBotReady = true;
+    if (heartbeatInterval) { clearInterval(heartbeatInterval); heartbeatInterval = null; }
+    process.stdout.write('\n');
+    console.log(`\n✅ ${config.bot_name} SIAP DIGUNAKAN!`);
+    console.log(`💬 Menunggu pesan masuk untuk departemen [${config.department}]...\n`);
+}
+
+client.on('authenticated', () => {
+    console.log(`🔐 Sesi [${config.bot_name}] terhubung. Mengaktifkan listener...`);
+    let dots = 0;
+    heartbeatInterval = setInterval(() => {
+        if (!isBotReady) {
+            process.stdout.write('.');
+            dots++;
+            if (dots % 20 === 0) process.stdout.write('\n');
+        }
+    }, 2000);
+
+    setTimeout(() => markBotReady(), 4000);
+});
+
+client.on('ready', () => {
+    markBotReady();
+});
+
+client.on('disconnected', async (reason) => {
+    console.log(`🔌 Sesi terputus:`, reason);
+    try { await client.destroy(); } catch {}
+    process.exit(0);
+});
+
+// ─── Tracking Pesan yang Dikirim oleh Bot & Cache Deduplikasi (Cegah Looping & Boros Token) ──
+const botSentMessageIds = new Set();
+const processedMessageIds = new Set();
+const MAX_PROCESSED_CACHE = 2000;
+
+function markMessageProcessed(msgId) {
+    if (!msgId) return;
+    processedMessageIds.add(msgId);
+    if (processedMessageIds.size > MAX_PROCESSED_CACHE) {
+        const first = processedMessageIds.values().next().value;
+        processedMessageIds.delete(first);
+    }
+}
+
+// ─── 8. Penyimpanan Media Otomatis dengan Resolusi Penuh (100% Original Quality) ───
+async function downloadMediaWithRetry(msg, maxRetries = 4) {
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        try {
+            await new Promise(r => setTimeout(r, attempt * 1000));
+            const downloaded = await msg.downloadMedia();
+            if (downloaded && downloaded.data && downloaded.data.length > 0) {
+                return downloaded;
+            }
+        } catch (e) {
+            console.warn(`⏳ [UNDUH MEDIA HD] Percobaan ${attempt}/${maxRetries} sinkronisasi... (${e?.message || e})`);
+            if (attempt === maxRetries) {
+                return null;
+            }
+        }
+    }
+    return null;
+}
+
+// ─── 9. Handler Approval Khusus Admin (Y / N) ──────────────────────────────────
+async function handleAdminApprovalCommand(msg, userMessage, from) {
+    const cleanText = userMessage.trim();
+    const upperText = cleanText.toUpperCase();
+
+    // 1. APPROVAL: Ketik "Y" -> Kirim jawaban AI ke grup
+    if (upperText === 'Y' || upperText === 'YA' || upperText === 'YES' || upperText.startsWith('Y ')) {
+        if (pendingApprovals.size > 0) {
+            const parts = cleanText.split(' ');
+            const targetId = parts[1] || lastPendingId || Array.from(pendingApprovals.keys())[pendingApprovals.size - 1];
+
+            if (targetId && pendingApprovals.has(targetId)) {
+                const item = pendingApprovals.get(targetId);
+                const sent = await client.sendMessage(item.groupId, item.replyText);
+                if (sent?.id?._serialized) botSentMessageIds.add(sent.id._serialized);
+
+                pendingApprovals.delete(targetId);
+                if (lastPendingId === targetId) lastPendingId = null;
+
+                await client.sendMessage(from, `✅ Jawaban [ID #${targetId}] TELAH BERHASIL DIKIRIM ke grup "${item.groupName}".`);
+                console.log(`📤 [APPROVED Y] Jawaban terkirim ke grup [${item.groupName}]`);
+                return true;
+            }
+        } else {
+            await client.sendMessage(from, '⚠️ Tidak ada draf antrean grup yang sedang menunggu konfirmasi.');
+            return true;
+        }
+    }
+
+    // 2. REJECT: Ketik "N" -> Kirim pesan pengalihan ke Made Ryan
+    if (upperText === 'N' || upperText === 'NO' || upperText === 'TIDAK' || upperText.startsWith('N ')) {
+        if (pendingApprovals.size > 0) {
+            const parts = cleanText.split(' ');
+            const targetId = parts[1] || lastPendingId || Array.from(pendingApprovals.keys())[pendingApprovals.size - 1];
+
+            if (targetId && pendingApprovals.has(targetId)) {
+                const item = pendingApprovals.get(targetId);
+                const rejectionNotice = `Mohon maaf, pertanyaan tersebut belum dapat saya jawab. Silakan langsung berkonsultasi atau bertanya kepada Made Ryan.`;
+                
+                const sent = await client.sendMessage(item.groupId, rejectionNotice);
+                if (sent?.id?._serialized) botSentMessageIds.add(sent.id._serialized);
+
+                pendingApprovals.delete(targetId);
+                if (lastPendingId === targetId) lastPendingId = null;
+
+                await client.sendMessage(from, `🗑️ Draf [ID #${targetId}] DITOLAK.\nPesan pengalihan ke Made Ryan telah dikirim ke grup "${item.groupName}".`);
+                console.log(`🗑️ [REJECTED N] Pesan pengalihan dikirim ke grup [${item.groupName}]`);
+                return true;
+            }
+        } else {
+            await client.sendMessage(from, '⚠️ Tidak ada antrean grup yang perlu ditolak.');
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// ─── 10. Handler Utama Pesan Masuk (Multimodal & Anti-Looping) ────────────────
+async function handleIncomingMessage(msg) {
+    try {
+        if (!msg) return;
+
+        const msgId = msg.id?._serialized;
+        if (msgId) {
+            if (processedMessageIds.has(msgId)) return;
+            if (botSentMessageIds.has(msgId)) {
+                botSentMessageIds.delete(msgId);
+                return;
+            }
+            markMessageProcessed(msgId);
+        }
+
+        if (msg.from === 'status@broadcast' || msg.broadcast) return;
+        if (msg.fromMe) return;
+
+        const from = msg.from;
+        const isGroup = from.endsWith('@g.us');
+        let userMessage = (msg.body || '').trim();
+
+        // ── A. Penanganan Pesan Personal / DM (Private Chat) ─────────────────
+        if (!isGroup) {
+            const isApprovalHandled = await handleAdminApprovalCommand(msg, userMessage, from);
+            if (isApprovalHandled) return;
+
+            const currentConfig = getConfig();
+            if (currentConfig.whitelist_only) {
+                const senderNumber = from.replace('@c.us', '').replace('@lid', '');
+                const isWhitelisted = (currentConfig.admin_numbers || []).some(admin => senderNumber.includes(admin.replace(/^0/, '62')));
+                if (!isWhitelisted) {
+                    console.log(`⛔ [DM DIABAIKAN] Nomor ${senderNumber} bukan admin/whitelist.`);
+                    return;
+                }
+            }
+
+            let mediaAttachment = null;
+            if (msg.hasMedia) {
+                console.log(`📥 [DM MEDIA HD] Mengunduh lampiran ${msg.type}...`);
+                const downloaded = await downloadMediaWithRetry(msg, 4);
+                if (downloaded && downloaded.data) {
+                    mediaAttachment = {
+                        mimetype: downloaded.mimetype,
+                        data: downloaded.data,
+                        filename: downloaded.filename
+                    };
+                }
+            }
+
+            if (!userMessage && !mediaAttachment) return;
+
+            if (!userMessage && mediaAttachment) {
+                if (msg.type === 'ptt' || msg.type === 'audio') {
+                    userMessage = 'Tolong dengarkan dan transkrip pesan suara ini, lalu berikan jawaban yang solutif sesuai SOP proyek.';
+                } else if (msg.type === 'image') {
+                    userMessage = 'Tolong periksa dan analisa gambar ini secara detail. Berikan poin temuan analisa dan solusinya berdasarkan SOP proyek.';
+                } else {
+                    userMessage = 'Tolong periksa dokumen proyek ini dan berikan ringkasan tindak lanjutnya.';
+                }
+            }
+
+            console.log(`\n📥 [PERSONAL DM] Pesan dari [${from}]: "${userMessage.substring(0, 100)}..."`);
+            const replyText = await getAIResponse(userMessage, mediaAttachment);
+
+            const sent = await client.sendMessage(from, replyText);
+            if (sent?.id?._serialized) {
+                botSentMessageIds.add(sent.id._serialized);
+                markMessageProcessed(sent.id._serialized);
+            }
+            console.log(`📤 [PERSONAL DM] Balasan terkirim ke [${from}]`);
+            return;
+        }
+
+        // ── B. Penanganan Pesan Grup (HANYA AKTIF JIKA BOT DI-TAG @ ATAU DI-QUOTE) ──
+        if (isGroup) {
+            const mentions = msg.mentionedIds || [];
+            const lowerMsg = userMessage.toLowerCase();
+
+            const botWid = client.info?.wid?._serialized || '';
+            const botNumber = client.info?.wid?.user || '';
+
+            let isReplyingToBot = false;
+            if (msg.hasQuotedMsg) {
+                try {
+                    const quoted = await msg.getQuotedMessage();
+                    if (quoted && quoted.fromMe) {
+                        isReplyingToBot = true;
+                    }
+                } catch {}
+            }
+
+            const isBotMentionedById = (botWid && mentions.includes(botWid)) || 
+                                       (botNumber && mentions.some(m => m.includes(botNumber))) ||
+                                       (botNumber && lowerMsg.includes(`@${botNumber}`));
+
+            const currentConfig = getConfig();
+            const botKeyword = (currentConfig.bot_name || 'arch draft').toLowerCase();
+            const isBotMentionedByKeyword = lowerMsg.includes('@bot') ||
+                                           lowerMsg.includes('@arch draft') ||
+                                           lowerMsg.includes('@arch') ||
+                                           lowerMsg.includes('@draft') ||
+                                           lowerMsg.includes('@ai') ||
+                                           lowerMsg.includes('@management') ||
+                                           lowerMsg.includes('@studio') ||
+                                           lowerMsg.includes('@konstruksi') ||
+                                           lowerMsg.includes(`@${botKeyword}`);
+
+            const shouldRespondInGroup = isBotMentionedById || isBotMentionedByKeyword || isReplyingToBot;
+
+            if (!shouldRespondInGroup) {
+                return;
+            }
+
+            let groupName = 'Grup WhatsApp';
+            try {
+                const chat = await msg.getChat();
+                if (chat?.name) groupName = chat.name;
+            } catch {}
+
+            let senderName = 'Anggota Grup';
+            try {
+                if (msg._data?.notifyName) senderName = msg._data.notifyName;
+                else if (msg.author) senderName = msg.author.replace('@c.us', '');
+            } catch {}
+
+            let mediaAttachment = null;
+            if (msg.hasMedia) {
+                const downloaded = await downloadMediaWithRetry(msg, 4);
+                if (downloaded && downloaded.data) {
+                    mediaAttachment = {
+                        mimetype: downloaded.mimetype,
+                        data: downloaded.data,
+                        filename: downloaded.filename
+                    };
+                }
+            }
+
+            let cleanQuestion = userMessage.replace(/@\d+/g, '')
+                                         .replace(/@arch draft/gi, '')
+                                         .replace(/@arch/gi, '')
+                                         .replace(/@draft/gi, '')
+                                         .replace(/@bot/gi, '')
+                                         .replace(/@ai/gi, '')
+                                         .replace(/@management/gi, '')
+                                         .replace(/@studio/gi, '')
+                                         .replace(/@konstruksi/gi, '')
+                                         .trim();
+
+            if (!cleanQuestion && !mediaAttachment) {
+                cleanQuestion = 'Halo bot, ada yang bisa dibantu?';
+            }
+
+            console.log(`\n👥 [GRUP DITAG: ${groupName}] Pesan dari [${senderName}]: "${cleanQuestion}"`);
+
+            const draftReply = await getAIResponse(cleanQuestion, mediaAttachment);
+            const isSensitive = isImportantOrSensitive(cleanQuestion);
+
+            if (!isSensitive) {
+                console.log(`💡 [PERTANYAAN TEKNIS] Langsung membalas ke grup [${groupName}].`);
+                const sent = await client.sendMessage(from, draftReply);
+                if (sent?.id?._serialized) {
+                    botSentMessageIds.add(sent.id._serialized);
+                    markMessageProcessed(sent.id._serialized);
+                }
+                console.log(`📤 [AUTO-REPLY GRUP] Balasan terkirim ke [${groupName}]`);
+                return;
+            }
+
+            console.log(`🔒 [PERMINTAAN SENSITIF] Mengirim draf approval ke Made Ryan (+${ADMIN_NUMBER})`);
+            const pendingId = Date.now().toString().slice(-4);
+            pendingApprovals.set(pendingId, {
+                groupId: from,
+                groupName: groupName,
+                senderName: senderName,
+                userMessage: cleanQuestion,
+                replyText: draftReply,
+                timestamp: Date.now()
+            });
+            lastPendingId = pendingId;
+
+            const adminJid = `${ADMIN_NUMBER}@c.us`;
+            const confirmationNotice = 
+`🔔 [PERMINTAAN SENSITIF DI GRUP - ID #${pendingId}]
+📍 Grup: ${groupName}
+👤 Penanya: ${senderName}
+💬 Pertanyaan:
+"${cleanQuestion}"
+
+📝 Draf Jawaban AI:
+${draftReply}
+
+👉 Pilih Aksi:
+- Ketik "Y" = Setujui & kirim draf ini ke grup
+- Ketik "N" = Tolak & kirim pesan "Harap bertanya kepada Made Ryan" ke grup`;
+
+            const sentNotice = await client.sendMessage(adminJid, confirmationNotice);
+            if (sentNotice?.id?._serialized) {
+                botSentMessageIds.add(sentNotice.id._serialized);
+                markMessageProcessed(sentNotice.id._serialized);
+            }
+            console.log(`📨 [APPROVAL NOTICE] Terkirim ke Admin (+${ADMIN_NUMBER})`);
+            return;
+        }
+    } catch (err) {
+        console.error('❌ Error pada handler pesan:', err?.message || err);
+    }
+}
+
+// ─── 11. Event Listener WhatsApp ──────────────────────────────────────────────
+client.on('message', handleIncomingMessage);
+
+client.on('message_create', async (msg) => {
+    if (msg.fromMe && !msg.from.endsWith('@g.us')) {
+        const text = (msg.body || '').trim().toUpperCase();
+        if (text === 'Y' || text === 'N' || text === 'YA' || text === 'NO' || text === 'TIDAK' || text.startsWith('Y ') || text.startsWith('N ')) {
+            const msgId = msg.id?._serialized;
+            if (msgId && processedMessageIds.has(msgId)) return;
+            if (msgId) markMessageProcessed(msgId);
+            await handleAdminApprovalCommand(msg, msg.body, msg.to || msg.from);
+        }
+    }
+});
+
+// ─── 12. Graceful Shutdown & Pembersihan Proses ────────────────────────────────
+let isShuttingDown = false;
+async function cleanupAndExit() {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.log(`\n🛑 Menghentikan engine [${config.bot_name}]...`);
+    try {
+        await client.destroy();
+    } catch {}
+    console.log(`👋 Sesi ditutup dengan bersih.`);
+    process.exit(0);
+}
+
+process.on('SIGINT', cleanupAndExit);
+process.on('SIGTERM', cleanupAndExit);
+process.on('uncaughtException', (err) => console.error('❌ Uncaught Exception:', err.message));
+process.on('unhandledRejection', (reason) => console.error('❌ Unhandled Rejection:', reason?.message || reason));
+
+console.log(`🚀 Menginisialisasi Engine untuk [${config.bot_name}]...`);
+client.initialize();
