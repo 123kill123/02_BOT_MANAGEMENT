@@ -450,15 +450,24 @@ function markMessageProcessed(msgId) {
 async function downloadMediaWithRetry(msg, maxRetries = 4) {
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
         try {
-            // Beri jeda proporsional agar WhatsApp Web selesai mendekripsi media blob resolusi tinggi
-            await new Promise(r => setTimeout(r, attempt * 1000));
+            // Beri jeda eksponensial agar WhatsApp Web selesai mendekripsi media blob resolusi tinggi
+            // Menghindari throttle / crash karena meminta file terlalu cepat.
+            const delay = Math.pow(2, attempt - 1) * 1500; 
+            await new Promise(r => setTimeout(r, delay));
+            
             const downloaded = await msg.downloadMedia();
             if (downloaded && downloaded.data && downloaded.data.length > 0) {
                 return downloaded;
+            } else {
+                console.warn(`⚠️ [UNDUH MEDIA HD] Percobaan ${attempt}/${maxRetries} gagal: Objek terunduh kosong atau tidak valid.`);
             }
         } catch (e) {
-            console.warn(`⏳ [UNDUH MEDIA HD] Percobaan ${attempt}/${maxRetries} sinkronisasi... (${e?.message || e})`);
+            // "r" is a common error thrown by whatsapp-web.js when media is unavailable / expired
+            const errorMsg = e?.message || e;
+            console.warn(`⏳ [UNDUH MEDIA HD] Percobaan ${attempt}/${maxRetries} sinkronisasi gagal... (${errorMsg})`);
+            
             if (attempt === maxRetries) {
+                console.error(`❌ [UNDUH MEDIA HD] Gagal mengunduh media setelah ${maxRetries} percobaan. Error final: ${errorMsg}`);
                 return null;
             }
         }
@@ -632,6 +641,7 @@ async function handleIncomingMessage(msg) {
             // Unduh media jika ada (dengan resolusi penuh), atau ambil dari pesan yang di-quote
             let mediaAttachment = null;
             let savedMediaInfo = null;
+            let mediaFailedToDownload = false;
 
             if (msg.hasMedia) {
                 console.log(`📥 [DM MEDIA HD] Mengunduh lampiran ${msg.type}...`);
@@ -645,6 +655,7 @@ async function handleIncomingMessage(msg) {
                     savedMediaInfo = saveIncomingMedia(downloaded, msg, false);
                 } else {
                     console.warn(`⚠️ [DM MEDIA] Gagal mengunduh file media asli beresolusi tinggi.`);
+                    mediaFailedToDownload = true;
                 }
             } else if (msg.hasQuotedMsg) {
                 try {
@@ -659,6 +670,9 @@ async function handleIncomingMessage(msg) {
                                 filename: downloaded.filename
                             };
                             savedMediaInfo = saveIncomingMedia(downloaded, quoted, false);
+                        } else {
+                            console.warn(`⚠️ [DM QUOTED MEDIA] Gagal mengunduh file media dari pesan yang di-quote.`);
+                            mediaFailedToDownload = true;
                         }
                     }
                 } catch (e) {
@@ -666,9 +680,12 @@ async function handleIncomingMessage(msg) {
                 }
             }
 
-            if (!userMessage && !mediaAttachment) return;
+            if (!userMessage && !mediaAttachment && !mediaFailedToDownload) return;
 
-            if (!userMessage && mediaAttachment) {
+            if (mediaFailedToDownload) {
+                const failNote = `[SISTEM BOT] Pengguna mencoba mengirimkan file media, namun sistem gagal mengunduhnya dari server WhatsApp. Mohon beritahu pengguna dengan sopan bahwa medianya gagal diunduh dan minta mereka untuk mengirim ulang.`;
+                userMessage = userMessage ? `${userMessage}\n\n${failNote}` : failNote;
+            } else if (!userMessage && mediaAttachment) {
                 const fileName = mediaAttachment.filename || 'berkas';
                 const cleanMime = normalizeMimeType(mediaAttachment.mimetype);
                 if (msg.type === 'ptt' || msg.type === 'audio' || cleanMime.startsWith('audio/')) {
@@ -765,6 +782,7 @@ async function handleIncomingMessage(msg) {
             // Unduh media jika ada lampiran, atau ambil dari pesan yang di-quote
             let mediaAttachment = null;
             let savedMediaInfo = null;
+            let mediaFailedToDownload = false;
 
             if (msg.hasMedia) {
                 console.log(`📥 [GRUP MEDIA HD] Mengunduh lampiran ${msg.type}...`);
@@ -778,6 +796,7 @@ async function handleIncomingMessage(msg) {
                     savedMediaInfo = saveIncomingMedia(downloaded, msg, true);
                 } else {
                     console.warn(`⚠️ [GRUP MEDIA] Gagal mengunduh file media asli.`);
+                    mediaFailedToDownload = true;
                 }
             } else if (msg.hasQuotedMsg) {
                 try {
@@ -792,6 +811,9 @@ async function handleIncomingMessage(msg) {
                                 filename: downloaded.filename
                             };
                             savedMediaInfo = saveIncomingMedia(downloaded, quoted, true);
+                        } else {
+                            console.warn(`⚠️ [GRUP QUOTED MEDIA] Gagal mengunduh file media dari pesan yang di-quote.`);
+                            mediaFailedToDownload = true;
                         }
                     }
                 } catch (e) {
@@ -811,8 +833,11 @@ async function handleIncomingMessage(msg) {
                                          .replace(/@konstruksi/gi, '')
                                          .trim();
 
-            if (!cleanQuestion && !mediaAttachment) {
+            if (!cleanQuestion && !mediaAttachment && !mediaFailedToDownload) {
                 cleanQuestion = 'Halo bot, ada yang bisa dibantu?';
+            } else if (mediaFailedToDownload) {
+                const failNote = `[SISTEM BOT] Pengguna mencoba mengirimkan file media, namun sistem gagal mengunduhnya dari server WhatsApp. Mohon beritahu pengguna dengan sopan bahwa medianya gagal diunduh dan minta mereka untuk mengirim ulang.`;
+                cleanQuestion = cleanQuestion ? `${cleanQuestion}\n\n${failNote}` : failNote;
             } else if (!cleanQuestion && mediaAttachment) {
                 const fileName = mediaAttachment.filename || 'berkas';
                 const cleanMime = normalizeMimeType(mediaAttachment.mimetype);
@@ -933,4 +958,4 @@ process.on('unhandledRejection', (reason) => console.error('❌ Unhandled Reject
 
 console.log(`🚀 Menginisialisasi Engine untuk [${config.bot_name}]...`);
 client.initialize();
-
+
